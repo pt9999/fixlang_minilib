@@ -1,7 +1,24 @@
 // FIPS PUB 202: SHA-3 Standard
 module Main;
 
+import Minilib.Text.Hex;
+import Minilib.Testing.UnitTest;
+
+sha3: I64 -> Array U8 -> Array U8;
+sha3 = |digest_length, message| (
+    let d = digest_length;
+    if !(d == 224 || d == 256 || d == 384 || d == 512) {
+        undefined("digest_length must be one of 224, 256, 384, 512")
+    };
+    let m = BitString::make(message, message.@size * 8);
+    let m = m.append(BitString::make([0x02_U8], 2));    // "|| 01"
+    undefined("not impl")
+);
+
 namespace _Private {
+
+//-------------------------------------
+// Basic Operations
 
 // `a.modulo(m)` returns `a%m` or `a%m+m`.
 modulo: I64 -> I64 -> I64;
@@ -10,10 +27,123 @@ modulo = |m, a| (
     if a < 0 { a + m } else { a }
 );
 
+//-------------------------------------
 type BitString = unbox struct {
-    data: Array U64,
-    len: I64,
+    data: Array U8,
+    size: I64,
 };
+
+namespace BitString {
+    make: Array U8 -> I64 -> BitString;
+    make = |bytes, size| (
+        bytes.from_bytes.as_ok.truncate(size)
+    );
+
+    empty: I64 -> BitString;
+    empty = |size| (
+        let data = Array::fill((size+7)/8, 0_U8);
+        BitString { data, size }
+    );
+
+    get: I64 -> BitString -> Bool;
+    get = |i, bstr| (
+        if !(0 <= i && i < bstr.@size) { undefined("out of range: (i, size)=" + (i, bstr.@size).to_string) };
+        bstr[^data][i/8].iget.bit_and(1_U8.shift_left((i%8).u8)) != 0_U8
+    );
+    set: I64 -> Bool -> BitString -> BitString;
+    set = |i, b, bstr| (
+        if !(0 <= i && i < bstr.@size) { undefined("out of range: (i, size)=" + (i, bstr.@size).to_string) };
+        bstr[^data][i/8].imod(|v|
+            let mask = 1_U8.shift_left((i%8).u8);
+            if b { v.bit_or(mask) } else { v.bit_and(mask.bit_not) }
+        )
+    );
+    truncate: I64 -> BitString -> BitString;
+    truncate = |n, bstr| (
+        if n < 0 { undefined("n must be non-negative") };
+        if n >= bstr.@size { bstr };
+        let data = bstr.@data.truncate((n+7)/8);
+        let r = n.modulo(8);
+        let data = if r > 0 { data.mod(data.@size - 1, bit_and((1.shift_left(r) - 1).u8)) } else { data };
+        BitString { data, size: n }
+    );
+
+    // `a.append(b)` concatenates `b` after `a`.
+    append: BitString -> BitString -> BitString;
+    append = |b, a| (
+        let r = a.@size % 8;
+        if r == 0 {
+            BitString {
+                data: a.@data.append(b.@data),
+                size: a.@size + b.@size
+            }
+        };
+        let av = a.@data.get_last.as_some;
+        let data = a.@data.pop_back;
+        let (data, av) = b.@data.to_iter.fold(
+            (data, av), |bv, (data, av)|
+            let av = av.bit_or(bv.shift_left(r.u8));
+            let data = data.push_back(av);
+            (data, bv.shift_right((8-r).u8))
+        );
+        let data = data.push_back(av);
+        let n = a.@size + b.@size;
+        let data = data.truncate((n+7)/8);
+        BitString { data, size: n }
+    );
+
+    get_sub: I64 -> I64 -> BitString -> BitString;
+    get_sub = |begin, end, a| (
+        if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub: out of range") };
+        if !(begin % 8 == 0 && end % 8 == 0) { undefined("get_sub: currently only byte boundary is supported") };
+        BitString {
+            data: a.@data.get_sub(begin / 8, end / 8),
+            size: end - begin
+        }
+    );
+
+    bit_xor: BitString -> BitString -> BitString;
+    bit_xor = |b, a| (
+        if !(a.@size == b.@size) { undefined("BitString::bit_xor: not equal size") };
+        a.mod_data(|data|
+            range(0, data.@size).fold(
+                data, |i, data|
+                data.mod(i, bit_xor(b.@data.@(i)))
+            )
+        )
+    );
+}
+
+impl BitString: Eq {
+    eq = |a, b| a.@data == b.@data && a.@size == b.@size;
+}
+
+impl BitString: ToString {
+    to_string = |a| "BitString{" + a.@data.to_string_hex + ", " + a.@size.to_string + "}";
+}
+
+impl BitString: FromBytes {
+    from_bytes = |bytes| ok $ BitString {
+        data: bytes,
+        size: bytes.@size * 8
+    };
+}
+
+impl BitString: ToBytes {
+    to_bytes = |bstr| bstr.@data;
+}
+
+impl BitString: Indexable {
+    type Index BitString = I64;
+    type Elem BitString = Bool;
+    act_at_index = |i, f, bstr| (
+        let v = bstr.get(i);
+        f(v).map(|v|
+            bstr.set(i, v)
+        )
+    );
+}
+
 
 //-------------------------------------
 // 3.1 State
@@ -133,8 +263,124 @@ pi = |a| (
    )
 );
 
+// 3.3 KECCAK-p[b, nr]
+
+keccak_p: I64 -> I64 -> BitString -> BitString;
+keccak_p = |b, nr, s| (
+    undefined("not impl")
+);
+
+
+//-------------------------------------
+// 4 SPONGE CONSTRUCTION
+
+type FixedLenFunc = BitString -> BitString;
+type PaddingFunc = I64 -> I64 -> BitString;
+
+sponge: Param -> FixedLenFunc -> PaddingFunc -> I64 -> BitString -> I64 -> BitString;
+sponge = |param, f, pad, r, __N, d| (
+    let b = param.@b;
+    let __P = __N.append(pad(r, __N.@size));
+    let n = __P.@size / r;
+    let c = b - r;
+    let s = BitString::empty(b);
+    let pad = BitString::empty(c);
+    let s = range(0, n).fold(
+        s, |i, s|
+        let p_i = __P.get_sub(i * r, (i+1) * r);
+        f(s.bit_xor(p_i.append(pad)))
+    );
+    loop(
+        (s, BitString::empty(0)), |(s, z)|
+        let z = z.append(s.truncate(r));
+        if d <= z.@size {
+            break $ z.truncate(d)
+        };
+        let s = f(s);
+        continue $ (s, z)
+    )
+);
+
+//-------------------------------------
+// 5.1 Specification of pad10*1
+
+pad10_1: PaddingFunc;
+pad10_1 = |x, m| (
+    if !(x > 0 && m >= 0) { undefined("pad10_1: invalid x or m") };
+    let j = (-m - 2).modulo(x);
+    let b = BitString::empty(j + 2);
+    let b = b.set(0, true).set(j + 1, true);
+    b
+);
+
+// 5.2 Specification of KECCAK[c]
+keccak: Param -> I64 -> BitString -> I64 -> BitString;
+keccak = |param, c, __N, d| (
+    sponge(param, keccak_p(1600, 24), pad10_1, 1600-c)(__N, d)
+);
+
 } // namespace _Private
 
 //-------------------------------------
+// TestCases
 
-main: IO () = pure();
+test_bitstring_indexable: TestCase;
+test_bitstring_indexable = (
+    make_test("test_bitstring_indexable") $ |_|
+    let b: BitString = [0x12, 0x34].map(u8).from_bytes.as_ok;
+    assert_equal("get 10", true, b[10].iget);;
+    assert_equal("get 11", false, b[11].iget);;
+    let b = b[9].iset(true);
+    assert_equal("set", [0x12, 0x36].map(u8), b.to_bytes);;
+    pure()
+);
+
+test_bitstring_truncate: TestCase;
+test_bitstring_truncate = (
+    make_test("test_bitstring_truncate") $ |_|
+    let b: BitString = [0x12, 0x34, 0x56, 0x78].map(u8).from_bytes.as_ok;
+    assert_equal("1 size", 32, b.@size);;
+    assert_equal("1 bytes", [0x12, 0x34, 0x56, 0x78].map(u8), b.to_bytes);;
+    let b = b.truncate(33);
+    assert_equal("2 size", 32, b.@size);;
+    assert_equal("2 bytes", [0x12, 0x34, 0x56, 0x78].map(u8), b.to_bytes);;
+    let b = b.truncate(18);
+    assert_equal("3 size", 18, b.@size);;
+    assert_equal("3 bytes", [0x12, 0x34, 0x02].map(u8), b.to_bytes);;
+    pure()
+);
+
+test_bitstring_append: TestCase;
+test_bitstring_append = (
+    make_table_test("test_bitstring_append",
+        [
+            ([], 0, [], 0, [], 0),
+            ([0x01], 1, [], 0, [0x01], 1),
+            ([], 0, [0x01], 1, [0x01], 1),
+            ([0x01], 1, [0x01], 1, [0x03], 2),
+            ([0x0d], 4, [0x05], 3, [0x5d], 7),
+            ([0x0d], 4, [0x35], 6, [0x5d, 0x03], 10),
+            ([0x2d], 6, [0x7f, 0x01], 9, [0xed, 0x5f], 15),
+            ([0x2d], 6, [0x7f, 0x03], 10, [0xed, 0xdf], 16),
+            ([0x2d], 6, [0x7f, 0x05], 11, [0xed, 0x5f, 0x01], 17),
+            ([0xab, 0x01], 9, [0x01], 1, [0xab, 0x03], 10),
+            ([0xab, 0x01], 9, [0x55], 7, [0xab, 0xab], 16),
+            ([0xab, 0x01], 9, [0x55], 8, [0xab, 0xab, 0x00], 17),
+            ([0xab, 0x01], 9, [0x55, 0x01], 9, [0xab, 0xab, 0x02], 18),
+        ],
+        |(a, al, b, bl, c, cl)|
+        let a = BitString::make(a.map(u8), al);
+        let b = BitString::make(b.map(u8), bl);
+        let c = BitString::make(c.map(u8), cl);
+        assert_equal("eq", c, a.append(b))
+    )
+);
+
+main: IO () = (
+    [
+        test_bitstring_indexable,
+        test_bitstring_truncate,
+        test_bitstring_append,
+    ].run_test_driver
+);
+

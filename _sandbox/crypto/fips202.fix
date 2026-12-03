@@ -6,16 +6,26 @@ import Minilib.Testing.UnitTest;
 
 sha3: I64 -> Array U8 -> Array U8;
 sha3 = |digest_length, message| (
+    let message = BitString::make(message, message.@size * 8);
+    let digest = sha3_bit_string(digest_length, message);
+    digest.to_bytes
+);
+
+sha3_bit_string: I64 -> BitString -> BitString;
+sha3_bit_string = |digest_length, message| (
+    eval debug_lazy(|_| "Msg as bit string\n" + message.to_binary_string);
     let d = digest_length;
     if !(d == 224 || d == 256 || d == 384 || d == 512) {
         undefined("digest_length must be one of 224, 256, 384, 512")
     };
-    let m = BitString::make(message, message.@size * 8);
-    let m = m.append(BitString::make([0x02_U8], 2));    // "|| 01"
-    undefined("not impl")
+    let message = message.append(BitString::make([0x02_U8], 2));    // "|| 01"
+    keccak(d*2, message, d)
 );
 
 namespace _Private {
+
+debug_lazy: Lazy String -> ();
+debug_lazy = |lazy| debug_eprintln(lazy());
 
 //-------------------------------------
 // Basic Operations
@@ -92,6 +102,29 @@ namespace BitString {
         BitString { data, size: n }
     );
 
+    // `a.append_U64(v, s)` concatenates `v` as a bits of length `s` after `a`.
+    append_U64: U64 -> I64 -> BitString -> BitString;
+    append_U64 = |v, s, a| (
+        if a.@size % 8 != 0 || s % 8 != 0 { undefined("not impl") };
+        a.mod_data(|data|
+            range_step(0, s, 8).fold(
+                data, |i, data|
+                data.push_back(v.shift_right(i.u64).u8)
+            )
+        ).mod_size(add(s))
+    );
+
+    get_sub_U64: I64 -> I64 -> BitString -> U64;
+    get_sub_U64 = |begin, end, a| (
+        if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub_U64: out of range") };
+        if !(end - begin <= 64) { undefined("get_sub_U64: more than 64 bits: " + (begin, end).to_string) };
+        if !(begin % 8 == 0 && end % 8 == 0) { undefined("get_sub_U64: currently only byte boundary is supported") };
+        range_step(end / 8 - 1, begin / 8 - 1, -1).fold(
+            0_U64, |i, v|
+            v.shift_left(8_U64).bit_or(a.@data.@(i).u64)
+        )
+    );
+
     get_sub: I64 -> I64 -> BitString -> BitString;
     get_sub = |begin, end, a| (
         if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub: out of range") };
@@ -110,6 +143,22 @@ namespace BitString {
                 data, |i, data|
                 data.mod(i, bit_xor(b.@data.@(i)))
             )
+        )
+    );
+
+    to_binary_string: BitString -> String;
+    to_binary_string = |s| (
+        range(0, s.@size).map(|i| if s.get(i) { "1" } else { "0" }).join(" ")
+    );
+
+    from_binary_string: String -> Result ErrMsg BitString;
+    from_binary_string = |str| (
+        let arr: Array U8 = *str.split(" ").map(from_string).collect_m;
+        let n = arr.@size;
+        let s = BitString::empty(n);
+        ok $ range(0, n).fold(
+            s, |i, s|
+            s.set(i, arr.@(i) != 0_U8)
         )
     );
 }
@@ -154,19 +203,31 @@ type Param = box struct {
     l: I64,
 };
 
-// `b` in Table 1
-blk: I64 -> I64;
-blk = |l| wid(l) * 25;
+namespace Param {
+    make: I64 -> Param;
+    make = |b| (
+        let opt = [25, 50, 100, 200, 400, 800, 1600].find_by(eq(b));
+        if opt.is_none { undefined("Param::make: unsupported b: " + b.to_string) };
+        let l = opt.as_some;
+        let w = 1.shift_left(l);
+        if w * 25 != b { undefined("invalid l") };
+        Param { b, w, l }
+    );
+}
 
-// `w` in Table 1
-wid: I64 -> I64;
-wid = |l| 1.shift_left(l);
-
+//-----------------------------------------------
 type Lane = U64;
 
 namespace Lane {
-    empty: Lane;
-    empty = 0_U64;
+    zeros: Lane;
+    zeros = 0_U64;
+
+    ones: Param -> Lane;
+    ones = |param| (
+        let w = param.@w;
+        if w == 64 { 0_U64.bit_not };
+        1_U64.shift_left(w.u64) - 1_U64
+    );
 
     get: I64 -> Lane -> Bool;
     get = |z, lane| (
@@ -180,19 +241,13 @@ namespace Lane {
             lane.bit_and(1_U64.shift_left(z.u64).bit_not)
         }
     );
-    lane_mask: Param -> Lane;
-    lane_mask = |param| (
-        let w = param.@w;
-        if w == 64 { 0_U64.bit_not };
-        1_U64.shift_left(w.u64) - 1_U64
-    );
     // shift >= 0: rotate left
     // shift < 0: rotate right
     rotate: I64 -> Param -> Lane -> Lane;
     rotate = |shift, param, lane| (
         let w = param.@w;
         let shift = shift.modulo(w);
-        let m = param.lane_mask;
+        let m = Lane::ones(param);
         lane.shift_left(shift.u64).bit_or(
             lane.shift_right((w-shift).u64)
         ).bit_and(m)
@@ -207,9 +262,42 @@ type State = unbox struct {
 namespace State {
     empty: Param -> State;
     empty = |param| State {
-        data: Array::fill(5, Array::fill(5, 0_U64)),
+        data: Array::fill(5, Array::fill(5, Lane::zeros)),
         param: param
     };
+
+    from_bit_string: Param -> BitString -> State;
+    from_bit_string = |param, s| (
+        let a = State::empty(param);
+        let w = param.@w;
+        range(0, 5).product(range(0, 5)).fold(
+            a, |(x, y), a|
+            /*
+            let lane = range(0, w).fold(
+                Lane::zeros, |z, lane|
+                if !s.get(w*(5*y+x)+z) { lane };
+                lane.set(z, true)
+            );
+            */
+            let begin = w*(5*y+x);
+            let lane = s.get_sub_U64(begin, begin + w);
+            a[x][y].iset(lane)
+        )
+    );
+
+    to_bit_string: State -> BitString;
+    to_bit_string = |a| (
+        let w = a.@param.@w;
+        let s = BitString::empty(0);
+        range(0, 5).fold(
+            s, |y, s|
+            range(0, 5).fold(
+                s, |x, s|
+                let lane = a[x][y].iget;
+                s.append_U64(lane, w)
+            )
+        )
+    );
 }
 
 impl State: Indexable {
@@ -256,18 +344,73 @@ rho = |a| (
 // 3.2.3 Specification of π
 pi: State -> State;
 pi = |a| (
-   range(0, 5).product(range(0, 5)).fold(
+    range(0, 5).product(range(0, 5)).fold(
         a, |(x, y), a1|
         let lane = a[(x+3*y)%5][x].iget;
         a1[x][y].iset(lane)
-   )
+    )
+);
+
+// 3.2.4 Specification of χ
+chi: State -> State;
+chi = |a| (
+    let param = a.@param;
+    let ones = Lane::ones(param);
+    range(0, 5).product(range(0, 5)).fold(
+        a, |(x, y), a1|
+        let lane1 = a[x][y].iget;
+        let lane2 = a[(x+1)%5][y].iget;
+        let lane3 = a[(x+2)%5][y].iget;
+        let lane23 = lane2.bit_xor(ones).bit_and(lane3);
+        a1[x][y].iset(lane1.bit_xor(lane23))
+    )
+);
+
+//3.2.5 Specification of ι
+rc: Array Bool;
+rc = Array::from_map(255, |t|
+    if t == 0 { true };
+    let r = range(0, t).fold(
+        1, |_, r|
+        let r = r.shift_left(1);
+        let r = if r.bit_and(1.shift_left(8)) == 0 { r } else {
+            r.bit_xor(0x71)     // 01110001, r[0],r[4],r[5],r[6]
+        };
+        let r = r.bit_and(0xff);
+        r
+    );
+    r.bit_and(1) != 0
+);
+
+iota: State -> I64 -> State;
+iota = |a, ir| (
+    let param = a.@param;
+    let _rc = Lane::zeros;
+    let _rc = range(0, param.@l + 1).fold(
+        _rc, |j, _rc|
+        let bit = rc.@((j + 7 * ir) % 255);
+        _rc.set(1.shift_left(j) - 1, bit)
+    );
+    let a1 = a[0][0].imod(bit_xor(_rc));
+    a1
 );
 
 // 3.3 KECCAK-p[b, nr]
 
-keccak_p: I64 -> I64 -> BitString -> BitString;
-keccak_p = |b, nr, s| (
-    undefined("not impl")
+rnd: State -> I64 -> State;
+rnd = |a, ir| (
+    iota(chi(pi(rho(theta(a)))), ir)
+);
+
+keccak_p: Param -> I64 -> I64 -> BitString -> BitString;
+keccak_p = |param, b, nr, s| (
+    let a = State::from_bit_string(param, s);
+    let l = param.@l;
+    let a = range(12 + 2*l - nr, 12 + 2*l).fold(
+        a, |ir, a|
+        rnd(a, ir)
+    );
+    a.to_bit_string
 );
 
 
@@ -314,9 +457,10 @@ pad10_1 = |x, m| (
 );
 
 // 5.2 Specification of KECCAK[c]
-keccak: Param -> I64 -> BitString -> I64 -> BitString;
-keccak = |param, c, __N, d| (
-    sponge(param, keccak_p(1600, 24), pad10_1, 1600-c)(__N, d)
+keccak: I64 -> BitString -> I64 -> BitString;
+keccak = |c, __N, d| (
+    let param = Param::make(1600);
+    sponge(param, keccak_p(param, 1600, 24), pad10_1, 1600-c)(__N, d)
 );
 
 } // namespace _Private
@@ -376,11 +520,73 @@ test_bitstring_append = (
     )
 );
 
-main: IO () = (
+test_bitstring_get_sub_U64: TestCase;
+test_bitstring_get_sub_U64 = (
+    let bytes = Array::from_map(256, |i| i.u8);
+    make_table_test("test_bitstring_get_sub_U64",
+        [
+            (0x20, 0x20, 0x0_U64),
+            (0x20, 0x28, 0x2726252423222120_U64),
+            (0x20, 0x23, 0x222120_U64),
+        ],
+        |(begin, end, expected)|
+        let s = BitString::make(bytes, 256*8);
+        let actual = s.get_sub_U64(begin*8, end*8);
+        assert_equal("eq", expected, actual)
+    )
+);
+
+test_bitstring_from_to_binary_string: TestCase;
+test_bitstring_from_to_binary_string = (
+    make_test("test_bitstring_from_to_binary_string") $ |_|
+    let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
+    let s = *BitString::from_binary_string(str).from_result;
+    let str2 = s.to_binary_string;
+    assert_equal("eq", str, str2)
+);
+
+
+test_param: TestCase;
+test_param = (
+    make_test("test_param") $ |_|
+    let param = Param::make(1600);
+    assert_equal("b", 1600, param.@b);;
+    assert_equal("w", 64, param.@w);;
+    assert_equal("l", 6, param.@l);;
+    pure()
+);
+
+test_state_from_to_bit_string: TestCase;
+test_state_from_to_bit_string = (
+    make_test("test_state_from_to_bit_string") $ |_|
+    let param = Param::make(1600);
+    let s = BitString::empty(0);
+    let s = range(0, 1600/8).fold(
+        s, |i, s|
+        s.append_U64(i.u64, 8)
+    );
+    let a = State::from_bit_string(param, s);
+    let s2 = a.to_bit_string;
+    assert_equal("eq", s, s2)
+);
+
+testsuite: IO () = (
     [
         test_bitstring_indexable,
         test_bitstring_truncate,
         test_bitstring_append,
+        test_bitstring_get_sub_U64,
+        test_bitstring_from_to_binary_string,
+        test_param,
+        test_state_from_to_bit_string,
     ].run_test_driver
 );
+
+example_sha3: IO () = (
+    let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
+    let s = BitString::from_binary_string(str).as_ok;
+    let d = sha3_bit_string(256, s);
+    println $ d.to_string
+);
+main: IO () = example_sha3;
 

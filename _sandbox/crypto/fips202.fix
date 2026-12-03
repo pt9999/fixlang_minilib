@@ -18,7 +18,7 @@ type BitString = unbox struct {
 //-------------------------------------
 // 3.1 State
 
-type Param = unbox struct {
+type Param = box struct {
     b: I64,
     w: I64,
     l: I64,
@@ -69,19 +69,31 @@ namespace Lane {
     );
 }
 
-type State = Array (Array Lane);
+type State = unbox struct {
+    data: Array (Array Lane),
+    param: Param,
+};
 
 namespace State {
-    empty: State;
-    empty = Array::fill(5, Array::fill(5, 0_U64));
+    empty: Param -> State;
+    empty = |param| State {
+        data: Array::fill(5, Array::fill(5, 0_U64)),
+        param: param
+    };
+}
+
+impl State: Indexable {
+    type Index State = I64;
+    type Elem State = Array Lane;
+    act_at_index = |i, f, state| state.act_data(act(i, f));
 }
 
 //-------------------------------------
 // 3.2 Step Mappings
 
 // 3.2.1 Specification of θ
-theta: Param -> State -> State;
-theta = |param, a| (
+theta: State -> State;
+theta = |a| (
     let c = Array::from_map(5, |x|
         range(0, 5).map(|y|
             a[x][y].iget
@@ -90,7 +102,7 @@ theta = |param, a| (
     let d = Array::from_map(5, |x|
         let c1 = c.@((x+4)%5);      // x-1 mod 5
         let c2 = c.@((x+1)%5);
-        let c2 = c2.rotate(1, param);
+        let c2 = c2.rotate(1, a.@param);
         c1.bit_xor(c2)
     );
     range(0, 5).product(range(0, 5)).fold(
@@ -100,15 +112,25 @@ theta = |param, a| (
 );
 
 // 3.2.2 Specification of ρ
-rho: Param -> State -> State;
-rho = |param, a| (
+rho: State -> State;
+rho = |a| (
     let (x, y, a) = range(0, 24).fold(
         (1, 0, a), |t, (x, y, a)|
         let s = (t+1)*(t+2)/2;
-        let a = a[x][y].imod(|lane| lane.rotate(s, param));
+        let a = a[x][y].imod(|lane| lane.rotate(s, a.@param));
         (y, (2*x + 3*y)%5, a)
     );
     a
+);
+
+// 3.2.3 Specification of π
+pi: State -> State;
+pi = |a| (
+   range(0, 5).product(range(0, 5)).fold(
+        a, |(x, y), a1|
+        let lane = a[(x+3*y)%5][x].iget;
+        a1[x][y].iset(lane)
+   )
 );
 
 } // namespace _Private

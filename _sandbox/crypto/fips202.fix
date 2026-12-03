@@ -1,0 +1,118 @@
+// FIPS PUB 202: SHA-3 Standard
+module Main;
+
+namespace _Private {
+
+// `a.modulo(m)` returns `a%m` or `a%m+m`.
+modulo: I64 -> I64 -> I64;
+modulo = |m, a| (
+    let a = a % m;
+    if a < 0 { a + m } else { a }
+);
+
+type BitString = unbox struct {
+    data: Array U64,
+    len: I64,
+};
+
+//-------------------------------------
+// 3.1 State
+
+type Param = unbox struct {
+    b: I64,
+    w: I64,
+    l: I64,
+};
+
+// `b` in Table 1
+blk: I64 -> I64;
+blk = |l| wid(l) * 25;
+
+// `w` in Table 1
+wid: I64 -> I64;
+wid = |l| 1.shift_left(l);
+
+type Lane = U64;
+
+namespace Lane {
+    empty: Lane;
+    empty = 0_U64;
+
+    get: I64 -> Lane -> Bool;
+    get = |z, lane| (
+        lane.bit_and(1_U64.shift_left(z.u64)) != 0_U64
+    );
+    set: I64 -> Bool -> Lane -> Lane;
+    set = |z, bit, lane| (
+        if bit {
+            lane.bit_or(1_U64.shift_left(z.u64))
+        } else {
+            lane.bit_and(1_U64.shift_left(z.u64).bit_not)
+        }
+    );
+    lane_mask: Param -> Lane;
+    lane_mask = |param| (
+        let w = param.@w;
+        if w == 64 { 0_U64.bit_not };
+        1_U64.shift_left(w.u64) - 1_U64
+    );
+    // shift >= 0: rotate left
+    // shift < 0: rotate right
+    rotate: I64 -> Param -> Lane -> Lane;
+    rotate = |shift, param, lane| (
+        let w = param.@w;
+        let shift = shift.modulo(w);
+        let m = param.lane_mask;
+        lane.shift_left(shift.u64).bit_or(
+            lane.shift_right((w-shift).u64)
+        ).bit_and(m)
+    );
+}
+
+type State = Array (Array Lane);
+
+namespace State {
+    empty: State;
+    empty = Array::fill(5, Array::fill(5, 0_U64));
+}
+
+//-------------------------------------
+// 3.2 Step Mappings
+
+// 3.2.1 Specification of θ
+theta: Param -> State -> State;
+theta = |param, a| (
+    let c = Array::from_map(5, |x|
+        range(0, 5).map(|y|
+            a[x][y].iget
+        ).fold(0_U64, bit_xor)
+    );
+    let d = Array::from_map(5, |x|
+        let c1 = c.@((x+4)%5);      // x-1 mod 5
+        let c2 = c.@((x+1)%5);
+        let c2 = c2.rotate(1, param);
+        c1.bit_xor(c2)
+    );
+    range(0, 5).product(range(0, 5)).fold(
+        a, |(x, y), a|
+        a[x][y].imod(bit_xor(d.@(x)))
+    )
+);
+
+// 3.2.2 Specification of ρ
+rho: Param -> State -> State;
+rho = |param, a| (
+    let (x, y, a) = range(0, 24).fold(
+        (1, 0, a), |t, (x, y, a)|
+        let s = (t+1)*(t+2)/2;
+        let a = a[x][y].imod(|lane| lane.rotate(s, param));
+        (y, (2*x + 3*y)%5, a)
+    );
+    a
+);
+
+} // namespace _Private
+
+//-------------------------------------
+
+main: IO () = pure();

@@ -1,0 +1,138 @@
+module Main;
+
+import Minilib.Math.Modular;
+import Minilib.Math.Polynomial;
+import Minilib.Math.Ring;
+
+namespace _Private {
+
+// 2.3 Mathematical Symbols
+
+_n: I64 = 256;
+_q: I64 = 3329;
+_zeta: I64 = 17;
+
+// p.6 BitRev7(r)
+bitrev7: Array U8;
+bitrev7 = Array::from_map(128, |r|
+    range(0, 8).fold(
+        0, |i, x|
+        if r.bit_and(1.shift_left(7-i)) == 0 { x };
+        x.bit_or(1.shift_left(i))
+    ).u8
+);
+
+// p.5 Zm, where m = q = 3329
+
+type Zq = unbox struct {
+    v: U16,
+};
+
+namespace Zq {
+    zq: I64 -> Zq;
+    zq = |v| (
+        let v = (
+            if 0 <= v && v < _q { v };
+            let v = v % _q;
+            if v < 0 { v + _q } else { v }
+        );
+        Zq { v: v.u16 }
+    );
+
+}
+
+impl Zq: ToI64 { i64 = |x| x.@v.i64; }
+impl Zq: ToString { to_string = |x| x.@v.to_string; }
+impl Zq: Eq { eq = |x, y| x.@v == y.@v; }
+impl Zq: Zero { zero = zq(0); }
+impl Zq: One { one = zq(1); }
+impl Zq: Neg { neg = |x| zq(-x.i64); }
+impl Zq: Add { add = |x, y| zq(x.i64 + y.i64); }
+impl Zq: Sub { sub = |x, y| zq(x.i64 - y.i64); }
+impl Zq: Mul { mul = |x, y| zq(x.i64 * y.i64); }
+
+type Rq = Modular (Polynomial Zq);
+
+namespace Rq {
+    make: Polynomial Zq -> Rq;
+    make = |poly| Modular::make(poly, _modulus);
+
+    // modulus: X^n + 1
+    _modulus: Polynomial Zq;
+    _modulus = (
+        Polynomial::make $ Array::fill(n + 1, zero).set(0, one).set(n, one)
+    );
+}
+
+type Tq = Array Zq;
+
+namespace Tq {
+    ensure_size: I64 -> Array Zq -> Array Zq;
+    ensure_size = |n, f| (
+        loop(
+            f, |f|
+            if f.@size >= n { break $ f };
+            f.push_back(zero)
+        )
+    );
+}
+
+
+
+// The ML-KEM NTT algorithms.
+
+// p.27: Algorithm 9 NTT(𝑓)
+ntt: Rq -> Tq;
+ntt = |f| (
+    let fh = f.@value.@coeff;  // f hat
+    let fh = fh.ensure_size(_n);
+    let fh = loop(
+        (fh, 1, 128), |(fh, i, len)|
+        if len < 2 { break $ fh };
+        let (fh, i) = range_step(0, 256, 2*len).fold(
+            (fh, i), |start, (fh, i)|
+            let zeta = zq(_zeta).pow_by_U64(bitrev2.@(i).u64);
+            let i = i + 1;
+            let fh = range(start, start + len).fold(
+                fh, |j, fh|
+                let t = zeta * fh.@(j + len);
+                let fh = fh.set(j + len, fh.@(j) - t);
+                let fh = fh.set(j, fh.@(j) + t);
+                fh
+            );
+            (fh, i)
+        );
+        continue $ (fh, i, len/2)
+    );
+    fh
+);
+
+// p.27: Algorithm 10 NTT^-1 (𝑓^)
+nttinv: Tq -> Rq;
+nttinv = |fh| (
+    let f = fh;
+    let f = f.ensure_size(_n);
+    let f = loop(
+        (f, 127, 2), |(f, i, len)|
+        if len >= 128 { break $ f };
+        let (f, i) = range_step(0, 256, 2*len).fold(
+            (f, i), |start, (f, i)|
+            let zeta = zq(_zeta).pow_by_U64(bitrev2.@(i).u64);
+            let i = i - 1;
+            let f = range(start, start + len).fold(
+                f, |j, f|
+                let t = f.@(j);
+                let f = f.set(j, t + f.@(j + len));
+                let f = f.set(j + len, zeta * (f.@(j + len) - t));
+                f
+            );
+            (f, i)
+        );
+        continue $ (f, i, len*2)
+    );
+    let f = f.map(mul(zp(3303)));   // multiply every entry by 3303 = 128^-1 mod q
+    Rq::make(f)
+);
+
+
+} // namespace _Private

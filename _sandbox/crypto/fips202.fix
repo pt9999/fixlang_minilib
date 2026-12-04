@@ -1,8 +1,13 @@
-// FIPS PUB 202: SHA-3 Standard
+// SHA-3 secure hash function.
+//
+// Implemented from specification of FIPS PUB 202:
+// http://dx.doi.org/10.6028/NIST.FIPS.202
+
 module Main;
 
 import Minilib.Text.Hex;
 import Minilib.Testing.UnitTest;
+import Minilib.Common.TimeEx;
 
 sha3: I64 -> Array U8 -> Array U8;
 sha3 = |digest_length, message| (
@@ -11,21 +16,37 @@ sha3 = |digest_length, message| (
     digest.to_bytes
 );
 
+shake: I64 -> Array U8 -> I64 -> Array U8;
+shake = |shake_length, message, d| (
+    let message = BitString::make(message, message.@size * 8);
+    let digest = shake_bit_string(shake_length, message, d);
+    digest.to_bytes
+);
+
+//-------------------------------------
+
+namespace _Private {
+
 sha3_bit_string: I64 -> BitString -> BitString;
 sha3_bit_string = |digest_length, message| (
-    eval debug_lazy(|_| "Msg as bit string\n" + message.to_binary_string);
     let d = digest_length;
     if !(d == 224 || d == 256 || d == 384 || d == 512) {
-        undefined("digest_length must be one of 224, 256, 384, 512")
+        undefined("digest_length must be either 224, 256, 384, or 512")
     };
     let message = message.append(BitString::make([0x02_U8], 2));    // "|| 01"
     keccak(d*2, message, d)
 );
 
-namespace _Private {
+shake_bit_string: I64 -> BitString -> I64 -> BitString;
+shake_bit_string = |shake_length, message, d| (
+    let s = shake_length;
+    if !(s == 128 || s == 256) {
+        undefined("shake_length must be either 128 or 256")
+    };
+    let message = message.append(BitString::make([0x0f_U8], 4));    // "|| 1111"
+    keccak(s*2, message, d)
 
-debug_lazy: Lazy String -> ();
-debug_lazy = |lazy| debug_eprintln(lazy());
+);
 
 //-------------------------------------
 // Basic Operations
@@ -46,28 +67,33 @@ type BitString = unbox struct {
 namespace BitString {
     make: Array U8 -> I64 -> BitString;
     make = |bytes, size| (
-        bytes.from_bytes.as_ok.truncate(size)
+        let s = BitString {
+            data: bytes, size
+        };
+        s.truncate(size)
     );
 
-    empty: I64 -> BitString;
-    empty = |size| (
+    zeros: I64 -> BitString;
+    zeros = |size| (
         let data = Array::fill((size+7)/8, 0_U8);
         BitString { data, size }
     );
 
     get: I64 -> BitString -> Bool;
-    get = |i, bstr| (
-        if !(0 <= i && i < bstr.@size) { undefined("out of range: (i, size)=" + (i, bstr.@size).to_string) };
-        bstr[^data][i/8].iget.bit_and(1_U8.shift_left((i%8).u8)) != 0_U8
+    get = |i, s| (
+        if !(0 <= i && i < s.@size) { undefined("index out of range: (i, size)=" + (i, s.@size).to_string) };
+        s[^data][i/8].iget.bit_and(1_U8.shift_left((i%8).u8)) != 0_U8
     );
+
     set: I64 -> Bool -> BitString -> BitString;
-    set = |i, b, bstr| (
-        if !(0 <= i && i < bstr.@size) { undefined("out of range: (i, size)=" + (i, bstr.@size).to_string) };
-        bstr[^data][i/8].imod(|v|
+    set = |i, bit, s| (
+        if !(0 <= i && i < s.@size) { undefined("index out of range: (i, size)=" + (i, s.@size).to_string) };
+        s[^data][i/8].imod(|byte|
             let mask = 1_U8.shift_left((i%8).u8);
-            if b { v.bit_or(mask) } else { v.bit_and(mask.bit_not) }
+            if bit { byte.bit_or(mask) } else { byte.bit_and(mask.bit_not) }
         )
     );
+
     truncate: I64 -> BitString -> BitString;
     truncate = |n, bstr| (
         if n < 0 { undefined("n must be non-negative") };
@@ -153,12 +179,16 @@ namespace BitString {
 
     from_binary_string: String -> Result ErrMsg BitString;
     from_binary_string = |str| (
-        let arr: Array U8 = *str.split(" ").map(from_string).collect_m;
+        let arr: Array U8 = *str.split(" ").filter(|s|s != "").map(from_string).collect_m;
         let n = arr.@size;
-        let s = BitString::empty(n);
-        ok $ range(0, n).fold(
+        let s = BitString::zeros(n);
+        range(0, n).fold_m(
             s, |i, s|
-            s.set(i, arr.@(i) != 0_U8)
+            let v = arr.@(i);
+            if v != 0_U8 && v != 1_U8 {
+                err $ "invalid binary digit: " + v.to_string
+            };
+            pure $ s.set(i, v == 1_U8)
         )
     );
 }
@@ -172,10 +202,7 @@ impl BitString: ToString {
 }
 
 impl BitString: FromBytes {
-    from_bytes = |bytes| ok $ BitString {
-        data: bytes,
-        size: bytes.@size * 8
-    };
+    from_bytes = |bytes| ok $ BitString::make(bytes, bytes.@size * 8);
 }
 
 impl BitString: ToBytes {
@@ -197,9 +224,7 @@ impl BitString: Indexable {
 //-------------------------------------
 // 3.1 State
 
-type Param = box struct {
-    b: I64,
-    w: I64,
+type Param = unbox struct {
     l: I64,
 };
 
@@ -211,8 +236,14 @@ namespace Param {
         let l = opt.as_some;
         let w = 1.shift_left(l);
         if w * 25 != b { undefined("invalid l") };
-        Param { b, w, l }
+        Param { l }
     );
+
+    @w: Param -> I64;
+    @w = |param| 1.shift_left(param.@l);
+
+    @b: Param -> I64;
+    @b = |param| param.@w * 25;
 }
 
 //-----------------------------------------------
@@ -260,15 +291,15 @@ type State = unbox struct {
 };
 
 namespace State {
-    empty: Param -> State;
-    empty = |param| State {
+    zeros: Param -> State;
+    zeros = |param| State {
         data: Array::fill(5, Array::fill(5, Lane::zeros)),
         param: param
     };
 
     from_bit_string: Param -> BitString -> State;
     from_bit_string = |param, s| (
-        let a = State::empty(param);
+        let a = State::zeros(param);
         let w = param.@w;
         range(0, 5).product(range(0, 5)).fold(
             a, |(x, y), a|
@@ -288,7 +319,7 @@ namespace State {
     to_bit_string: State -> BitString;
     to_bit_string = |a| (
         let w = a.@param.@w;
-        let s = BitString::empty(0);
+        let s = BitString::zeros(0);
         range(0, 5).fold(
             s, |y, s|
             range(0, 5).fold(
@@ -426,15 +457,15 @@ sponge = |param, f, pad, r, __N, d| (
     let __P = __N.append(pad(r, __N.@size));
     let n = __P.@size / r;
     let c = b - r;
-    let s = BitString::empty(b);
-    let pad = BitString::empty(c);
+    let s = BitString::zeros(b);
+    let c0 = BitString::zeros(c);
     let s = range(0, n).fold(
         s, |i, s|
         let p_i = __P.get_sub(i * r, (i+1) * r);
-        f(s.bit_xor(p_i.append(pad)))
+        f(s.bit_xor(p_i.append(c0)))
     );
     loop(
-        (s, BitString::empty(0)), |(s, z)|
+        (s, BitString::zeros(0)), |(s, z)|
         let z = z.append(s.truncate(r));
         if d <= z.@size {
             break $ z.truncate(d)
@@ -451,7 +482,7 @@ pad10_1: PaddingFunc;
 pad10_1 = |x, m| (
     if !(x > 0 && m >= 0) { undefined("pad10_1: invalid x or m") };
     let j = (-m - 2).modulo(x);
-    let b = BitString::empty(j + 2);
+    let b = BitString::zeros(j + 2);
     let b = b.set(0, true).set(j + 1, true);
     b
 );
@@ -560,7 +591,7 @@ test_state_from_to_bit_string: TestCase;
 test_state_from_to_bit_string = (
     make_test("test_state_from_to_bit_string") $ |_|
     let param = Param::make(1600);
-    let s = BitString::empty(0);
+    let s = BitString::zeros(0);
     let s = range(0, 1600/8).fold(
         s, |i, s|
         s.append_U64(i.u64, 8)
@@ -583,10 +614,41 @@ testsuite: IO () = (
 );
 
 example_sha3: IO () = (
+    let times = |n, str| Array::fill(n, str).to_iter.join(" ");
+    //let str = "";
+    //let str = "1 1 0 0 1";
     let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
+    //let str = "1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1".times(1600/32);
+    //let str = "1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1".times(1600/32)
+    //            + " 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1";
     let s = BitString::from_binary_string(str).as_ok;
-    let d = sha3_bit_string(256, s);
-    println $ d.to_string
+    println("Msg as bit string\n" + s.to_binary_string);;
+    //let digest_len = 224;
+    let digest_len = 256;
+    //let digest_len = 384;
+    //let digest_len = 512;
+    //let d = *timeit("sha3_bit_string", |_| sha3_bit_string(digest_len, s));
+    let (d, time) = *measure_time(30.0, |_| sha3_bit_string(digest_len, s));
+    println $ d.to_string;;
+    println $ "time=" + time.to_string;;
+    pure()
+);
+
+example_shake: IO () = (
+    let times = |n, str| Array::fill(n, str).to_iter.join(" ");
+    //let str = "";
+    //let str = "1 1 0 0 1";
+    let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
+    //let str = "1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1".times(1600/32);
+    //let str = "1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1".times(1600/32)
+    //            + " 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1";
+    let s = BitString::from_binary_string(str).as_ok;
+    println("Msg as bit string\n" + s.to_binary_string);;
+    let shake_len = 128;
+    let digest_len = 8 * 16 * 32;
+    let d = *timeit("shake_bit_string", |_| shake_bit_string(shake_len, s, digest_len));
+    //println $ d.to_string
+    pure()
 );
 main: IO () = example_sha3;
 

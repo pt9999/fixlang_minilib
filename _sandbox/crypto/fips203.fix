@@ -1,6 +1,7 @@
 module Main;
 
 import Minilib.Crypto.SHA3;
+import Minilib.Common.Common;
 import Minilib.Math.Modular;
 import Minilib.Math.Polynomial;
 import Minilib.Math.Ring;
@@ -43,11 +44,11 @@ impl Zq: Sub { sub = |x, y| zq(x.i64 - y.i64); }
 impl Zq: Mul { mul = |x, y| zq(x.i64 * y.i64); }
 impl Zq: Div { div = |x, y| x * y.pow_by_U64((_q - 2).u64); }
 
-type Rq = Modular (Polynomial Zq);
+type Rq = Array Zq;
 
 namespace Rq {
-    make: Polynomial Zq -> Rq;
-    make = |poly| Modular::make(poly, _modulus);
+    to_modular: Rq -> Modular (Polynomial Zq);
+    to_modular = |f| Modular::make(Polynomial::make(f), _modulus);
 
     // modulus: X^n + 1
     _modulus: Polynomial Zq;
@@ -58,13 +59,12 @@ namespace Rq {
 
 type Tq = Array Zq;
 
-namespace Tq {
-    ensure_size: I64 -> Array Zq -> Array Zq;
-    ensure_size = |n, f| (
-        if f.@size >= n { f };
-        f.push_back(zero).ensure_size(n)
-    );
-}
+ensure_size: [a: Zero] I64 -> Array a -> Array a;
+ensure_size = |n, f| (
+    if f.@size == n { f };
+    if f.@size > n { f.truncate(n) };
+    f.push_back(zero).ensure_size(n)
+);
 
 //-------------------------------------------
 // 4.1 Cryptographic Functions
@@ -90,10 +90,20 @@ hash_g = |s| (
 
 // eXtendable-Output Function (XOF)
 
-xof_absorb_squeeze: Array U8 -> I64 -> Array U8;
-xof_absorb_squeeze = |str, len| (
-    shake(128, str, 8*len)
-);
+type XOF = unbox struct {
+    shake: Shake
+};
+
+namespace XOF {
+    init: XOF;
+    init = XOF { shake: Shake::init(128) };
+
+    absorb: Array U8 -> XOF -> XOF;
+    absorb = |message, xof| xof.mod_shake(absorb(message));
+
+    squeeze: I64 -> XOF -> (XOF, Array U8);
+    squeeze = |size, xof| xof.act_shake(|shake| shake.squeeze(size*8).swap).swap;
+}
 
 //-------------------------------------------
 // 4.2 General Algorithms
@@ -158,23 +168,38 @@ byte_decode = |d, b| (
 // Uniform sampling of NTT representations
 sample_ntt: Array U8 -> Tq;
 sample_ntt = |b| (
-    // TODO: 256 で終わるとは限らない!!
-    let cs = xof_absorb_squeeze(3 * 256);
-    let cs = range(0, 256).map(|i| cs.get_sub(i * 3, (i+1) * 3));
+    let ctx = XOF::init;
+    let ctx = ctx.absorb(b);
     let a: Tq = Array::fill(256, zero);
-    cs.loop_iter(
-        (a, 0), |c, (a, j)|
+    loop(
+        (ctx, a, 0), |(ctx, a, j)|
         if j >= 256 { break $ a };
+        let (ctx, c) = ctx.squeeze(3);
         let c = c.map(i64);
         let d1 = c.@(0) + 256 * (c.@(1) % 16);
         let d2 = (c.@(1) / 16) + 16 * c.@(2);
         let (a, j) = if d1 < _q {
-            (a.set(j, d1), j + 1)
+            (a.set(j, zq(d1)), j + 1)
         } else { (a, j) };
         let (a, j) = if d2 < _q && j < 256 {
-            (a.set(j, d2), j + 1)
+            (a.set(j, zq(d2)), j + 1)
         } else { (a, j) };
-        continue $ (a, j)
+        continue $ (ctx, a, j)
+    )
+);
+
+sample_poly_cbd: I64 -> Array U8 -> Rq;
+sample_poly_cbd = |eta, b| (
+    let get_bit = |i, b: Array U8| (
+        if b.@(i/8).bit_and(1.shift_left(i%8).u8) != 0_U8 { 1 } else { 0 }
+    );
+    let sum_bits = |begin, end, b| (
+        range(begin, end).map(|i| b.get_bit(i)).sum
+    );
+    Array::from_map(256, |i|
+        let x = b.sum_bits(2*i*eta, (2*i+1)*eta);
+        let y = b.sum_bits((2*i+1)*eta, (2*i+2)*eta);
+        zq(x-y)
     )
 );
 
@@ -201,7 +226,7 @@ zeta_pow_bitrev7 = Array::from_map(128, |i|
 // p.27: Algorithm 9 NTT(𝑓)
 ntt: Rq -> Tq;
 ntt = |f| (
-    let fh = f.@value.@coeff;  // f hat
+    let fh = f;  // f hat
     let fh = fh.ensure_size(_n);
     let fh = loop(
         (fh, 1, 128), |(fh, i, len)|
@@ -248,7 +273,7 @@ nttinv = |fh| (
         continue $ (f, i, len*2)
     );
     let f = f.map(mul(zq(3303)));   // multiply every entry by 3303 = 128^-1 mod q
-    Rq::make(Polynomial::make(f))
+    f
 );
 
 //-------------------------------------------
@@ -276,22 +301,47 @@ zeta_pow_2bitrev7_plus1 = Array::from_map(128, |i|
     zq(_zeta).pow_by_U64(2_U64 * bitrev7.@(i).u64 + 1_U64)
 );
 
+add_ntts: Tq -> Tq -> Tq;
+add_ntts = |fh, gh| (
+    let fh = fh.ensure_size(_n);
+    let gh = gh.ensure_size(_n);
+    Array::from_map(_n, |i| fh.@(i) + gh.@(i))
+);
+
 //-------------------------------------------
 // p.28 5.1 K-PKE Key Generation
 
-/*
 k_pke_keygen: Params -> Array U8 -> (Array U8, Array U8);
 k_pke_keygen = |params, d| (
     let Params { k, eta1, _ } = params;
     let (rho, sigma) = hash_g(d.push_back(k.u8));
     let n = 0;
-    let a = Array::from_map(k, |i|
+    let ah = Array::from_map(k, |i|
         Array::from_map(k, |j|
             sample_ntt(rho.push_back(j.u8).push_back(i.u8))
         )
     );
+    let (n, s) = range(0, k).fold(
+        (n, Array::fill(k, [])), |i, (n, s)|
+        let f: Rq = sample_poly_cbd(eta1, prf(eta1, sigma, n.u8));
+        (n + 1, s.set(i, f))
+    );
+    let (n, e) = range(0, k).fold(
+        (n, Array::fill(k, [])), |i, (n, e)|
+        let f = sample_poly_cbd(eta1, prf(eta1, sigma, n.u8));
+        (n + 1, e.set(i, f))
+    );
+    let sh = s.map(ntt);
+    let eh = e.map(ntt);
+    let t = Array::from_map(k, |i|
+        range(0, k).map(|j|
+            multiply_ntts(ah.@(i).@(j), sh.@(j))
+        ).fold(e.@(i), add_ntts)
+    );
+    let ek_pke = range(0, k).map(|i| byte_encode(12, t.@(i).map(i64))).sum.append(rho);
+    let dk_pke = range(0, k).map(|i| byte_encode(12, s.@(i).map(i64))).sum;
+    (ek_pke, dk_pke)
 );
-*/
 
 //-------------------------------------------
 // p.39 8. Parameter Sets
@@ -378,8 +428,7 @@ test_bitrev7 = (
 test_ntt: TestCase;
 test_ntt = (
     make_test("test_ntt") $ |_|
-    let f = Array::from_map(100, |i| zq(i*3));
-    let f = Rq::make(Polynomial::make(f));
+    let f = Array::from_map(100, |i| zq(i*3)).ensure_size(256);
     let fh = ntt(f);
     let f2 = nttinv(fh);
     assert_equal("eq", f, f2)
@@ -388,13 +437,19 @@ test_ntt = (
 test_multiply_ntts: TestCase;
 test_multiply_ntts = (
     make_test("test_multiply_ntts") $ |_|
-    let f = [1, 2, 3].map(zq).Polynomial::make.Rq::make;
-    let g = [4, 5, 6].map(zq).Polynomial::make.Rq::make;
+    let f = [1, 2, 3].map(zq);
+    let g = [4, 5, 6].map(zq);
     let fh = ntt(f);
     let gh = ntt(g);
     let hh = multiply_ntts(fh, gh);
     let h = nttinv(hh);
-    let expected = f * g;   // polynomial multiplication = convolution
+    let expected = (
+        // polynomial multiplication = convolution
+        let f = Rq::to_modular(f);
+        let g = Rq::to_modular(g);
+        let h = f * g;
+        h.@value.@coeff.ensure_size(256)
+    );
     assert_equal("eq", expected, h)
 );
 

@@ -5,6 +5,7 @@
 
 module Minilib.Crypto.SHA3;
 
+import Minilib.Common.Common;
 import Minilib.Text.Hex;
 
 sha3: I64 -> Array U8 -> Array U8;
@@ -39,8 +40,38 @@ shake_bit_string = |shake_length, message, d| (
     };
     let message = message.append(BitString::make([0x0f_U8], 4));    // "|| 1111"
     keccak(s*2, message, d)
-
 );
+
+type Shake = unbox struct {
+    sponge: Sponge
+};
+
+namespace Shake {
+    init: I64 -> Shake;
+    init = |shake_length| (
+        let s = shake_length;
+        if !(s == 128 || s == 256) {
+            undefined("shake_length must be either 128 or 256")
+        };
+        let sponge = keccak_init(s*2);
+        let sponge = sponge.set_suffix(BitString::make([0x0f_U8], 4));  // "|| 1111"
+        Shake { sponge }
+    );
+
+    absorb: Array U8 -> Shake -> Shake;
+    absorb = |message, shake| (
+        let s: BitString = message.from_bytes.as_ok;
+        shake.mod_sponge(absorb(s))
+    );
+
+    squeeze: I64 -> Shake -> (Shake, Array U8);
+    squeeze = |bit_count, shake| (
+        if bit_count % 8 != 0 {
+            undefined("bit_count must be multiple of 8")
+        };
+        shake.act_sponge(|sponge| sponge.squeeze(bit_count).swap).swap.map(to_bytes)
+    );
+}
 
 //-------------------------------------
 // BitString
@@ -479,21 +510,25 @@ type Sponge = unbox struct {
     f: FixedLenFunc,
     pad: PaddingFunc,
     r: I64,
-    s: BitString,
-    msize: I64,
-    nbuf: BitString,
-    obuf: BitString,
-    absorb: Bool,
+    suffix: BitString,  // will be appended to the message
+    s: BitString,       // state
+    msize: I64,         // total message size
+    nbuf: BitString,    // input buffer
+    obuf: BitString,    // output buffer
+    opos: I64,          // output position
+    absorb: Bool,       // absorbing?
 };
 
 namespace Sponge {
     init: Param -> FixedLenFunc -> PaddingFunc -> I64 -> Sponge;
     init = |param, f, pad, r| Sponge {
         param, f, pad, r,
+        suffix: BitString::zeros(0),
         s: BitString::zeros(param.@b),
         msize: 0,
-        nbuf: BitString::empty(0),
-        obuf: BitString::empty(0),
+        nbuf: BitString::zeros(0),
+        obuf: BitString::zeros(0),
+        opos: 0,
         absorb: true,
     };
 
@@ -501,15 +536,15 @@ namespace Sponge {
     absorb = |n, sponge| (
         if !sponge.@absorb { undefined("not absorbing phase") };
         let sponge = sponge.mod_nbuf(append(n)).mod_msize(add(n.@size));
-        sponge._proceed
+        sponge._absorb
     );
 
-    _proceed: Sponge -> Sponge;
-    _proceed = |sponge| (
-        let b = sponge.@params.@b;
+    _absorb: Sponge -> Sponge;
+    _absorb = |sponge| (
+        let b = sponge.@param.@b;
         let r = sponge.@r;
         let c = b - r;
-        let nbuf = sponge.nbuf;
+        let nbuf = sponge.@nbuf;
         let nsize = nbuf.@size;
         loop(
             (sponge, 0), |(sponge, pos)|
@@ -517,9 +552,47 @@ namespace Sponge {
             let sponge = sponge.mod_s(|s|
                 let p_i = nbuf.get_sub(pos, pos + r);
                 let c0 = BitString::zeros(c);
+                let f = sponge.@f;
                 f(s.bit_xor(p_i.append(c0)))
             );
             continue $ (sponge, pos + r)
+        )
+    );
+
+    squeeze: I64 -> Sponge -> (Sponge, BitString);
+    squeeze = |request_size, sponge| (
+        let r = sponge.@r;
+        let sponge = if !sponge.@absorb { sponge } else {
+            // add suffix before padding
+            let suffix = sponge.@suffix;
+            let sponge = sponge.mod_nbuf(append(suffix)).mod_msize(add(suffix.@size));
+
+            let pad = (sponge.@pad)(r, sponge.@msize);
+            let sponge = sponge.mod_nbuf(append(pad));
+            let sponge = sponge._absorb;
+            if sponge.@nbuf.@size != 0 {
+                undefined("failed to absorb last block")
+            };
+            sponge.set_absorb(false)
+        };
+        loop(
+            (sponge, BitString::zeros(0)), |(sponge, z)|
+            let remain_size = request_size - z.@size;
+            if remain_size <= 0 { break $ (sponge, z) };
+            let obuf = sponge.@obuf;
+            let opos = sponge.@opos;
+            let avail_size = obuf.@size - opos;
+            if avail_size <= 0 {
+                let sponge = sponge.set_opos(0);
+                let sponge = sponge.set_obuf(sponge.@s.truncate(r));
+                let f = sponge.@f;
+                let sponge = sponge.mod_s(|s| f(s));
+                continue $ (sponge, z)
+            };
+            let copy_size = min(remain_size, avail_size);
+            let z = z.append(obuf.get_sub(opos, opos + copy_size));
+            let sponge = sponge.set_opos(opos + copy_size);
+            continue $ (sponge, z)
         )
     );
 }
@@ -540,6 +613,12 @@ keccak: I64 -> BitString -> I64 -> BitString;
 keccak = |c, __N, d| (
     let param = Param::make(1600);
     sponge(param, keccak_p(param, 1600, 24), pad10_1, 1600-c)(__N, d)
+);
+
+keccak_init: I64 -> Sponge;
+keccak_init = |c| (
+    let param = Param::make(1600);
+    Sponge::init(param, keccak_p(param, 1600, 24), pad10_1, 1600-c)
 );
 
 } // namespace _Private

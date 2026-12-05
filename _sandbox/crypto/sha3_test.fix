@@ -109,6 +109,34 @@ test_state_from_to_bit_string = (
     assert_equal("eq", s, s2)
 );
 
+test_shake_xof: TestCase;
+test_shake_xof = (
+    make_table_test("test_shake_xof",
+        [
+            // all in byte counts
+            (123, 3, 32, 5),
+            (1234, 4, 100, 8),
+        ],
+        |(msg_size, msg_step, digest_size, digest_step)|
+        let m: Array U8 = Array::from_map(msg_size, |i| i.u8);
+        let d: Array U8 = shake(128, m, digest_size*8);
+        let d2: Array U8 = (
+            let s = Shake::init(128);
+            let s = range_step(0, msg_size, msg_step).fold(
+                s, |i, s|
+                let sz = min(msg_step, msg_size - i);
+                s.absorb(m.get_sub(i, i + sz))
+            );
+            range_step(0, digest_size, digest_step).fold(
+                (s, []), |i, (s, d2)|
+                let sz = min(digest_step, digest_size - i);
+                s.squeeze(sz*8).map(|d| d2.append(d))
+            ).Tuple2::@1
+        );
+        assert_equal("eq", d, d2)
+    )
+);
+
 testsuite: IO () = (
     [
         test_bitstring_indexable,
@@ -118,6 +146,7 @@ testsuite: IO () = (
         test_bitstring_from_to_binary_string,
         test_param,
         test_state_from_to_bit_string,
+        test_shake_xof,
     ].run_test_driver
 );
 

@@ -3,6 +3,7 @@ module Main;
 import Minilib.Math.Modular;
 import Minilib.Math.Polynomial;
 import Minilib.Math.Ring;
+import Minilib.Testing.UnitTest;
 
 namespace _Private {
 
@@ -12,16 +13,6 @@ _n: I64 = 256;
 _q: I64 = 3329;
 _zeta: I64 = 17;
 
-// p.6 BitRev7(r)
-bitrev7: Array U8;
-bitrev7 = Array::from_map(128, |r|
-    range(0, 8).fold(
-        0, |i, x|
-        if r.bit_and(1.shift_left(7-i)) == 0 { x };
-        x.bit_or(1.shift_left(i))
-    ).u8
-);
-
 // p.5 Zm, where m = q = 3329
 
 type Zq = unbox struct {
@@ -30,15 +21,13 @@ type Zq = unbox struct {
 
 namespace Zq {
     zq: I64 -> Zq;
-    zq = |v| (
-        let v = (
+    zq = |v| Zq {
+        v: (
             if 0 <= v && v < _q { v };
             let v = v % _q;
             if v < 0 { v + _q } else { v }
-        );
-        Zq { v: v.u16 }
-    );
-
+        ).u16
+    };
 }
 
 impl Zq: ToI64 { i64 = |x| x.@v.i64; }
@@ -50,6 +39,7 @@ impl Zq: Neg { neg = |x| zq(-x.i64); }
 impl Zq: Add { add = |x, y| zq(x.i64 + y.i64); }
 impl Zq: Sub { sub = |x, y| zq(x.i64 - y.i64); }
 impl Zq: Mul { mul = |x, y| zq(x.i64 * y.i64); }
+impl Zq: Div { div = |x, y| x * y.pow_by_U64((_q - 2).u64); }
 
 type Rq = Modular (Polynomial Zq);
 
@@ -60,7 +50,7 @@ namespace Rq {
     // modulus: X^n + 1
     _modulus: Polynomial Zq;
     _modulus = (
-        Polynomial::make $ Array::fill(n + 1, zero).set(0, one).set(n, one)
+        Polynomial::make $ Array::fill(_n + 1, zero).set(0, one).set(_n, one)
     );
 }
 
@@ -69,17 +59,46 @@ type Tq = Array Zq;
 namespace Tq {
     ensure_size: I64 -> Array Zq -> Array Zq;
     ensure_size = |n, f| (
-        loop(
-            f, |f|
-            if f.@size >= n { break $ f };
-            f.push_back(zero)
-        )
+        if f.@size >= n { f };
+        f.push_back(zero).ensure_size(n)
     );
 }
 
+// p.21 Compression and decompression
 
+compress: I64 -> Zq -> I64;
+compress = |d, x| (
+    let x = x.i64;
+    let dd = 1.shift_left(d);
+    let y = (dd * x + _q/2) / _q;    // round to nearest integer
+    y % dd
+);
+
+decompress: I64 -> I64 -> Zq;
+decompress = |d, y| (
+    let dd = 1.shift_left(d);
+    let x = (_q * y + dd/2) / dd;      // round to nearest integer
+    zq(x)
+);
 
 // The ML-KEM NTT algorithms.
+
+// p.6 BitRev7(r)
+bitrev7: Array U8;
+bitrev7 = Array::from_map(128, |r|
+    range(0, 7).fold(
+        0, |i, x|
+        if r.bit_and(1.shift_left(6-i)) == 0 { x };
+        x.bit_or(1.shift_left(i))
+    ).u8
+);
+
+// p.44 Appendix A — Precomputed Values for the NTT
+zeta_pow_bitrev7: Array Zq;
+zeta_pow_bitrev7 = Array::from_map(128, |i|
+    // _zeta.pow(bitrev7[i])
+    zq(_zeta).pow_by_U64(bitrev7.@(i).u64)
+);
 
 // p.27: Algorithm 9 NTT(𝑓)
 ntt: Rq -> Tq;
@@ -91,7 +110,7 @@ ntt = |f| (
         if len < 2 { break $ fh };
         let (fh, i) = range_step(0, 256, 2*len).fold(
             (fh, i), |start, (fh, i)|
-            let zeta = zq(_zeta).pow_by_U64(bitrev2.@(i).u64);
+            let zeta = zeta_pow_bitrev7.@(i);
             let i = i + 1;
             let fh = range(start, start + len).fold(
                 fh, |j, fh|
@@ -114,10 +133,10 @@ nttinv = |fh| (
     let f = f.ensure_size(_n);
     let f = loop(
         (f, 127, 2), |(f, i, len)|
-        if len >= 128 { break $ f };
+        if len > 128 { break $ f };
         let (f, i) = range_step(0, 256, 2*len).fold(
             (f, i), |start, (f, i)|
-            let zeta = zq(_zeta).pow_by_U64(bitrev2.@(i).u64);
+            let zeta = zeta_pow_bitrev7.@(i);
             let i = i - 1;
             let f = range(start, start + len).fold(
                 f, |j, f|
@@ -130,9 +149,122 @@ nttinv = |fh| (
         );
         continue $ (f, i, len*2)
     );
-    let f = f.map(mul(zp(3303)));   // multiply every entry by 3303 = 128^-1 mod q
-    Rq::make(f)
+    let f = f.map(mul(zq(3303)));   // multiply every entry by 3303 = 128^-1 mod q
+    Rq::make(Polynomial::make(f))
 );
 
+// p.27 4.3.1 Multiplication in the NTT Domain
+multiply_ntts: Tq -> Tq -> Tq;
+multiply_ntts = |fh, gh| (
+    range(0, 128).fold(
+        Array::fill(_n, zero), |i, hh|
+        let z = zeta_pow_2bitrev7_plus1.@(i);
+        let (c0, c1) = base_case_multiply(fh.@(2*i), fh.@(2*i+1), gh.@(2*i), gh.@(2*i+1), z);
+        hh.set(2*i, c0).set(2*i+1, c1)
+    )
+);
+
+base_case_multiply: Zq -> Zq -> Zq -> Zq -> Zq -> (Zq, Zq);
+base_case_multiply = |a0, a1, b0, b1, c| (
+    let c0 = a0 * b0 + a1 * b1 * c;
+    let c1 = a0 * b1 + a1 * b0;
+    (c0, c1)
+);
+
+zeta_pow_2bitrev7_plus1: Array Zq;
+zeta_pow_2bitrev7_plus1 = Array::from_map(128, |i|
+    zq(_zeta).pow_by_U64(2_U64 * bitrev7.@(i).u64 + 1_U64)
+);
 
 } // namespace _Private
+
+test_zq: TestCase;
+test_zq = (
+    make_test("test_zq") $ |_|
+    assert_equal("-1", _q - 1, zq(-1).i64);;
+    assert_equal("-_q-1", _q - 1, zq(-_q-1).i64);;
+    assert_equal("1+3328", zq(0), zq(1)+zq(3328));;
+    assert_equal("1-3328", zq(2), zq(1)-zq(3328));;
+    assert_equal("3328*3328", zq(1), zq(3328)*zq(3328));;
+    assert_equal("66/33", zq(2), zq(66)/zq(33));;
+    assert_equal("1/128", zq(3303), zq(1)/zq(128));;
+    pure()
+);
+
+test_decompress_compress: TestCase;
+test_decompress_compress = (
+    make_test("test_decompress_compress") $ |_|
+    let d = 7;
+    range(0, 1.shift_left(d)).fold_m(
+        (), |i, _|
+        let y = i;
+        let x = y.decompress(d);
+        let y2 = x.compress(d);
+        assert_equal("eq", y, y2)
+    )
+);
+
+test_compress_decompress: TestCase;
+test_compress_decompress = (
+    make_test("test_compress_decompress") $ |_|
+    let d = 7;
+    let max_err = _q / 1.shift_left(d);
+    range(0, _q).fold_m(
+        (), |i, _|
+        let x = zq(i);
+        let y = x.compress(d);
+        let x2 = y.decompress(d);
+        let e = x2 - x;     // compression error
+        let e = if e.i64 <= (-e).i64 { e } else { -e };   // abs
+        //eprintln("(x, x2, e)="+(x, x2, e).to_string).lift;;
+        assert_equal("eq", true, e.i64 <= max_err)
+    );;
+    pure()
+);
+
+test_bitrev7: TestCase;
+test_bitrev7 = (
+    make_test("test_bitrev7") $ |_|
+    //println("bitrev7="+bitrev7.to_string).lift;;
+    range(0, 128).fold_m(
+        (), |i, _|
+        let ir = bitrev7.@(i).i64;
+        let ii = bitrev7.@(ir).i64;
+        assert_equal(i.to_string, i, ii)
+    )
+);
+
+test_ntt: TestCase;
+test_ntt = (
+    make_test("test_ntt") $ |_|
+    let f = Array::from_map(100, |i| zq(i*3));
+    let f = Rq::make(Polynomial::make(f));
+    let fh = ntt(f);
+    let f2 = nttinv(fh);
+    assert_equal("eq", f, f2)
+);
+
+test_multiply_ntts: TestCase;
+test_multiply_ntts = (
+    make_test("test_multiply_ntts") $ |_|
+    let f = [1, 2, 3].map(zq).Polynomial::make.Rq::make;
+    let g = [4, 5, 6].map(zq).Polynomial::make.Rq::make;
+    let fh = ntt(f);
+    let gh = ntt(g);
+    let hh = multiply_ntts(fh, gh);
+    let h = nttinv(hh);
+    let expected = f * g;   // polynomial multiplication = convolution
+    assert_equal("eq", expected, h)
+);
+
+main: IO () = (
+    [
+        test_zq,
+        test_decompress_compress,
+        test_compress_decompress,
+        test_bitrev7,
+        test_ntt,
+        test_multiply_ntts,
+    ].run_test_driver
+);
+

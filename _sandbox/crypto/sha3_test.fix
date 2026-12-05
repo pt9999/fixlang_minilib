@@ -1,0 +1,164 @@
+module Main;
+
+import Minilib.Crypto.SHA3;
+//import Minilib.Crypto.SHA3 hiding _Private::*;
+
+//import Minilib.Text.Hex;
+import Minilib.Testing.UnitTest;
+import Minilib.Common.TimeEx;
+
+test_bitstring_indexable: TestCase;
+test_bitstring_indexable = (
+    make_test("test_bitstring_indexable") $ |_|
+    let b: BitString = [0x12, 0x34].map(u8).from_bytes.as_ok;
+    assert_equal("get 10", true, b[10].iget);;
+    assert_equal("get 11", false, b[11].iget);;
+    let b = b[9].iset(true);
+    assert_equal("set", [0x12, 0x36].map(u8), b.to_bytes);;
+    pure()
+);
+
+test_bitstring_truncate: TestCase;
+test_bitstring_truncate = (
+    make_test("test_bitstring_truncate") $ |_|
+    let b: BitString = [0x12, 0x34, 0x56, 0x78].map(u8).from_bytes.as_ok;
+    assert_equal("1 size", 32, b.@size);;
+    assert_equal("1 bytes", [0x12, 0x34, 0x56, 0x78].map(u8), b.to_bytes);;
+    let b = b.truncate(33);
+    assert_equal("2 size", 32, b.@size);;
+    assert_equal("2 bytes", [0x12, 0x34, 0x56, 0x78].map(u8), b.to_bytes);;
+    let b = b.truncate(18);
+    assert_equal("3 size", 18, b.@size);;
+    assert_equal("3 bytes", [0x12, 0x34, 0x02].map(u8), b.to_bytes);;
+    pure()
+);
+
+test_bitstring_append: TestCase;
+test_bitstring_append = (
+    make_table_test("test_bitstring_append",
+        [
+            ([], 0, [], 0, [], 0),
+            ([0x01], 1, [], 0, [0x01], 1),
+            ([], 0, [0x01], 1, [0x01], 1),
+            ([0x01], 1, [0x01], 1, [0x03], 2),
+            ([0x0d], 4, [0x05], 3, [0x5d], 7),
+            ([0x0d], 4, [0x35], 6, [0x5d, 0x03], 10),
+            ([0x2d], 6, [0x7f, 0x01], 9, [0xed, 0x5f], 15),
+            ([0x2d], 6, [0x7f, 0x03], 10, [0xed, 0xdf], 16),
+            ([0x2d], 6, [0x7f, 0x05], 11, [0xed, 0x5f, 0x01], 17),
+            ([0xab, 0x01], 9, [0x01], 1, [0xab, 0x03], 10),
+            ([0xab, 0x01], 9, [0x55], 7, [0xab, 0xab], 16),
+            ([0xab, 0x01], 9, [0x55], 8, [0xab, 0xab, 0x00], 17),
+            ([0xab, 0x01], 9, [0x55, 0x01], 9, [0xab, 0xab, 0x02], 18),
+        ],
+        |(a, al, b, bl, c, cl)|
+        let a = BitString::make(a.map(u8), al);
+        let b = BitString::make(b.map(u8), bl);
+        let c = BitString::make(c.map(u8), cl);
+        assert_equal("eq", c, a.append(b))
+    )
+);
+
+test_bitstring_get_sub_U64: TestCase;
+test_bitstring_get_sub_U64 = (
+    let bytes = Array::from_map(256, |i| i.u8);
+    make_table_test("test_bitstring_get_sub_U64",
+        [
+            (0x20, 0x20, 0x0_U64),
+            (0x20, 0x28, 0x2726252423222120_U64),
+            (0x20, 0x23, 0x222120_U64),
+        ],
+        |(begin, end, expected)|
+        let s = BitString::make(bytes, 256*8);
+        let actual = s.get_sub_U64(begin*8, end*8);
+        assert_equal("eq", expected, actual)
+    )
+);
+
+test_bitstring_from_to_binary_string: TestCase;
+test_bitstring_from_to_binary_string = (
+    make_test("test_bitstring_from_to_binary_string") $ |_|
+    let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
+    let s = *BitString::from_binary_string(str).from_result;
+    let str2 = s.to_binary_string;
+    assert_equal("eq", str, str2)
+);
+
+
+test_param: TestCase;
+test_param = (
+    make_test("test_param") $ |_|
+    let param = Param::make(1600);
+    assert_equal("b", 1600, param.@b);;
+    assert_equal("w", 64, param.@w);;
+    assert_equal("l", 6, param.@l);;
+    pure()
+);
+
+test_state_from_to_bit_string: TestCase;
+test_state_from_to_bit_string = (
+    make_test("test_state_from_to_bit_string") $ |_|
+    let param = Param::make(1600);
+    let s = BitString::zeros(0);
+    let s = range(0, 1600/8).fold(
+        s, |i, s|
+        s.append_U64(i.u64, 8)
+    );
+    let a = State::from_bit_string(param, s);
+    let s2 = a.to_bit_string;
+    assert_equal("eq", s, s2)
+);
+
+testsuite: IO () = (
+    [
+        test_bitstring_indexable,
+        test_bitstring_truncate,
+        test_bitstring_append,
+        test_bitstring_get_sub_U64,
+        test_bitstring_from_to_binary_string,
+        test_param,
+        test_state_from_to_bit_string,
+    ].run_test_driver
+);
+
+example_sha3: IO () = (
+    let times = |n, str| Array::fill(n, str).to_iter.join(" ");
+    //let str = "";
+    //let str = "1 1 0 0 1";
+    let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
+    //let str = "1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1".times(1600/32);
+    //let str = "1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1".times(1600/32)
+    //            + " 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1";
+    let s = BitString::from_binary_string(str).as_ok;
+    println("Msg as bit string\n" + s.to_binary_string);;
+    //let digest_len = 224;
+    let digest_len = 256;
+    //let digest_len = 384;
+    //let digest_len = 512;
+    //let d = *timeit("sha3_bit_string", |_| sha3_bit_string(digest_len, s));
+    let (d, time) = *measure_time(30.0, |_| sha3_bit_string(digest_len, s));
+    println $ d.to_string;;
+    println $ "time=" + time.to_string;;
+    pure()
+);
+
+example_shake: IO () = (
+    let times = |n, str| Array::fill(n, str).to_iter.join(" ");
+    //let str = "";
+    //let str = "1 1 0 0 1";
+    let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
+    //let str = "1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1".times(1600/32);
+    //let str = "1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1".times(1600/32)
+    //            + " 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1 0 1 1 1 0 0 0 1";
+    let s = BitString::from_binary_string(str).as_ok;
+    println("Msg as bit string\n" + s.to_binary_string);;
+    let shake_len = 128;
+    let digest_len = 8 * 16 * 32;
+    let d = *timeit("shake_bit_string", |_| shake_bit_string(shake_len, s, digest_len));
+    //println $ d.to_string
+    pure()
+);
+
+main: IO () = testsuite;
+//main: IO () = example_sha3;
+

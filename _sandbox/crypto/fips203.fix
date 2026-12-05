@@ -1,10 +1,12 @@
 module Main;
 
-import Minilib.Crypto.SHA3;
+import Minilib.Crypto.SHA3 hiding { _Private::* };
 import Minilib.Common.Common;
 import Minilib.Math.Modular;
 import Minilib.Math.Polynomial;
 import Minilib.Math.Ring;
+import Minilib.Monad.Random;
+import Minilib.Text.Hex;
 import Minilib.Testing.UnitTest;
 import Minilib.Trait.Traversable;
 
@@ -83,9 +85,9 @@ hash_j: Array U8 -> Array U8;
 hash_j = |s| shake(256, s, 8 * 32);
 
 hash_g: Array U8 -> (Array U8, Array U8);
-hash_g = |s| (
-    let c = sha3(512, s);
-    (c.get_sub(0, 32), c.get_sub(32, 64))
+hash_g = |c| (
+    let gc = sha3(512, c);
+    (gc.get_sub(0, 32), gc.get_sub(32, 64))
 );
 
 // eXtendable-Output Function (XOF)
@@ -311,9 +313,9 @@ add_ntts = |fh, gh| (
 //-------------------------------------------
 // p.28 5.1 K-PKE Key Generation
 
-k_pke_keygen: Params -> Array U8 -> (Array U8, Array U8);
-k_pke_keygen = |params, d| (
-    let Params { k, eta1, _ } = params;
+k_pke_keygen: Param -> Array U8 -> (Array U8, Array U8);
+k_pke_keygen = |param, d| (
+    let Param { k, eta1, _ } = param;
     let (rho, sigma) = hash_g(d.push_back(k.u8));
     let n = 0;
     let ah = Array::from_map(k, |i|
@@ -333,20 +335,43 @@ k_pke_keygen = |params, d| (
     );
     let sh = s.map(ntt);
     let eh = e.map(ntt);
-    let t = Array::from_map(k, |i|
+    let th = Array::from_map(k, |i|
         range(0, k).map(|j|
             multiply_ntts(ah.@(i).@(j), sh.@(j))
-        ).fold(e.@(i), add_ntts)
+        ).fold(eh.@(i), add_ntts)
     );
-    let ek_pke = range(0, k).map(|i| byte_encode(12, t.@(i).map(i64))).sum.append(rho);
-    let dk_pke = range(0, k).map(|i| byte_encode(12, s.@(i).map(i64))).sum;
+    let ek_pke = range(0, k).map(|i| byte_encode(12, th.@(i).map(i64))).fold([], append).append(rho);
+    let dk_pke = range(0, k).map(|i| byte_encode(12, sh.@(i).map(i64))).fold([], append);
     (ek_pke, dk_pke)
+);
+
+// 6. Main Internal Algorithms
+
+// 6.1 Internal Key Generation
+
+ml_kem_keygen_internal: Param -> Array U8 -> Array U8 -> (Array U8, Array U8);
+ml_kem_keygen_internal = |param, d, z| (
+    let (ek_pke, dk_pke) = k_pke_keygen(param, d);
+    let ek = ek_pke;
+    let dk = dk_pke.append(ek).append(hash_h(ek)).append(z);
+    (ek, dk)
+);
+
+// 7. The ML-KEM Key-Encapsulation Mechanism
+
+// 7.1 ML-KEM Key Generation
+
+ml_kem_keygen: [m: MonadRandom] Param -> m (Array U8, Array U8);
+ml_kem_keygen = |param| (
+    let d = *random_bytes(32);
+    let z = *random_bytes(32);
+    pure $ ml_kem_keygen_internal(param, d, z)
 );
 
 //-------------------------------------------
 // p.39 8. Parameter Sets
 
-type Params = box struct {
+type Param = box struct {
     k: I64,
     eta1: I64,
     eta2: I64,
@@ -354,7 +379,21 @@ type Params = box struct {
     dv: I64,
 };
 
-ml_kem_512_params: Params = Params { k:2, eta1:3, eta2:2, du:10, dv:4 };
+namespace Param {
+    get: I64 -> Param;
+    get = |bitsize| (
+        if bitsize == 512 {
+            Param { k:2, eta1:3, eta2:2, du:10, dv:4 }
+        };
+        if bitsize == 768 {
+            Param { k:3, eta1:2, eta2:2, du:10, dv:4 }
+        };
+        if bitsize == 1024 {
+            Param { k:4, eta1:2, eta2:2, du:11, dv:5 }
+        };
+        undefined("invalid bitsize: " + bitsize.to_string)
+    );
+}
 
 //-------------------------------------------
 } // namespace _Private
@@ -453,6 +492,26 @@ test_multiply_ntts = (
     assert_equal("eq", expected, h)
 );
 
+test_ml_kem_keygen_internal: TestCase;
+test_ml_kem_keygen_internal = (
+    make_test("test_ml_kem_keygen_internal") $ |_|
+    // https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json
+    let z = "F79E9F443EA5C7A8E687AB79CF36AC521F40B777BB09730508BAF649506E8CEC";
+    let d = "65C47C5081A788044013AEBD3F969BB255F31333E028C5EA76AEB049BA086A67";
+    let ek_expected = "4D950824EA67CEF08856F0172E";
+    let dk_expected = "DB4A3719106D254717C9885B26";
+    let parse = |s| s.from_string_hex.as_ok: Array U8;
+    let z = z.parse;
+    let d = d.parse;
+    let ek_expected = ek_expected.parse;
+    let dk_expected = dk_expected.parse;
+    let param = Param::get(512);
+    let (ek, dk) = ml_kem_keygen_internal(param, d, z);
+    assert_equal("ek", ek_expected.to_string_hex, ek.get_sub(0, ek_expected.@size).to_string_hex);;
+    assert_equal("dk", dk_expected.to_string_hex, dk.get_sub(0, dk_expected.@size).to_string_hex);;
+    pure()
+);
+
 main: IO () = (
     [
         test_zq,
@@ -462,6 +521,7 @@ main: IO () = (
         test_bitrev7,
         test_ntt,
         test_multiply_ntts,
+        test_ml_kem_keygen_internal,
     ].run_test_driver
 );
 

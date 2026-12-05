@@ -4,6 +4,7 @@ import Minilib.Math.Modular;
 import Minilib.Math.Polynomial;
 import Minilib.Math.Ring;
 import Minilib.Testing.UnitTest;
+import Minilib.Trait.Traversable;
 
 namespace _Private {
 
@@ -79,6 +80,39 @@ decompress = |d, y| (
     let dd = 1.shift_left(d);
     let x = (_q * y + dd/2) / dd;      // round to nearest integer
     zq(x)
+);
+
+// p.21 Encoding and decoding
+
+// f: integer array in Z_m^256, where m = 2^d if d < 12, and m = q if d = 12.
+byte_encode: I64 -> Array I64 -> Array U8;
+byte_encode = |d, f| (
+    let b = Array::fill(32 * d, 0_U8);
+    range(0, 256).fold(
+        b, |i, b|
+        let a = f.@(i);
+        range(0, d).fold(
+            b, |j, b|
+            if a.bit_and(1.shift_left(j)) == 0 { b };
+            let idx = i * d + j;
+            let byte_idx = idx.shift_right(3);
+            let bit_idx = idx.bit_and(7);
+            b.mod(byte_idx, bit_or(1_U8.shift_left(bit_idx.u8)))
+        )
+    )
+);
+
+byte_decode: I64 -> Array U8 -> Array I64;
+byte_decode = |d, b| (
+    Array::from_map(256, |i|
+        range(0, d).map(|j|
+            let idx = i * d + j;
+            let byte_idx = idx.shift_right(3);
+            let bit_idx = idx.bit_and(7);
+            if b.@(byte_idx).bit_and(1_U8.shift_left(bit_idx.u8)) == 0_U8 { 0 };
+            1.shift_left(j)
+        ).sum
+    )
 );
 
 // The ML-KEM NTT algorithms.
@@ -195,8 +229,7 @@ test_decompress_compress: TestCase;
 test_decompress_compress = (
     make_test("test_decompress_compress") $ |_|
     let d = 7;
-    range(0, 1.shift_left(d)).fold_m(
-        (), |i, _|
+    range(0, 1.shift_left(d)).foreach_m(|i|
         let y = i;
         let x = y.decompress(d);
         let y2 = x.compress(d);
@@ -209,8 +242,7 @@ test_compress_decompress = (
     make_test("test_compress_decompress") $ |_|
     let d = 7;
     let max_err = _q / 1.shift_left(d);
-    range(0, _q).fold_m(
-        (), |i, _|
+    range(0, _q).foreach_m(|i|
         let x = zq(i);
         let y = x.compress(d);
         let x2 = y.decompress(d);
@@ -222,12 +254,24 @@ test_compress_decompress = (
     pure()
 );
 
+test_byte_encode_decode: TestCase;
+test_byte_encode_decode = (
+    make_table_test("test_byte_encode_decode",
+        [1, 6, 11, 12],
+        |d|
+        let m = if d == 12 { _q } else { 1.shift_left(d) };
+        let f = Array::from_map(256, |i| (53 * i + 17) % m);
+        let b = byte_encode(d, f);
+        let f2 = byte_decode(d, b);
+        assert_equal("eq", f, f2)
+    )
+);
+
 test_bitrev7: TestCase;
 test_bitrev7 = (
     make_test("test_bitrev7") $ |_|
     //println("bitrev7="+bitrev7.to_string).lift;;
-    range(0, 128).fold_m(
-        (), |i, _|
+    range(0, 128).foreach_m(|i|
         let ir = bitrev7.@(i).i64;
         let ii = bitrev7.@(ir).i64;
         assert_equal(i.to_string, i, ii)
@@ -262,6 +306,7 @@ main: IO () = (
         test_zq,
         test_decompress_compress,
         test_compress_decompress,
+        test_byte_encode_decode,
         test_bitrev7,
         test_ntt,
         test_multiply_ntts,

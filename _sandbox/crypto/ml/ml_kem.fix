@@ -1,13 +1,20 @@
+// ML-KEM (Module-Lattice-Based Key-Encapsulation Mechanism Standard)
+//
+// Implemented from specification of FIPS PUB 203 (August 13, 2024):
+// https://doi.org/10.6028/NIST.FIPS.203
+//
 module Minilib.Crypto.Cipher.Ml.MlKem;
 
 import Minilib.Crypto.SHA3 hiding { _Private::* };
 import Minilib.Common.Common;
 import Minilib.Math.Ring;
 import Minilib.Monad.Random;
+import Minilib.Monad.Error;
 
 //-------------------------------------------
-// 8. MlKemParameter Sets
+// 8. Parameter Sets
 
+// ML-KEM Parameter Sets
 type MlKemParam = box struct {
     k: I64,
     eta1: I64,
@@ -16,20 +23,68 @@ type MlKemParam = box struct {
     dv: I64,
 };
 
+// The parameter sets for ML-KEM-512.
 ml_kem_512: MlKemParam = MlKemParam { k:2, eta1:3, eta2:2, du:10, dv:4 };
+
+// The parameter sets for ML-KEM-768.
 ml_kem_768: MlKemParam = MlKemParam { k:3, eta1:2, eta2:2, du:10, dv:4 };
+
+// The parameter sets for ML-KEM-1024.
 ml_kem_1024: MlKemParam = MlKemParam { k:4, eta1:2, eta2:2, du:11, dv:5 };
 
 // 7. The ML-KEM Key-Encapsulation Mechanism
 
 // 7.1 ML-KEM Key Generation
 
+// ML-KEM Key Generation: Generates an encapsulation key and a corresponding decapsulation key.
+//
+// # Parameters
+// - `param`: the ML-KEM parameter sets
+//
+// # Returns
+// - `ek`: an encapsulation key (384 * k + 32 bytes)
+// - `dk`: a decapsulation key (768 * k + 96 bytes)
+//
 ml_kem_keygen: [m: MonadRandom] MlKemParam -> m (Array U8, Array U8);
 ml_kem_keygen = |param| (
     let d = *random_bytes(32);
     let z = *random_bytes(32);
     pure $ ml_kem_keygen_internal(param, d, z)
 );
+
+// 7.2 ML-KEM Encapsulation
+
+// ML-KEM Encapsulation: Generates a shared secret key and an associated ciphertext, using the encapsulation key.
+//
+// # Parameters
+// - `param`: the ML-KEM parameter sets
+// - `ek`: the encapsulation key (384 * k + 32 bytes)
+//
+// # Returns
+// - `__K`: a shared secret key (32 bytes)
+// - `c`: a ciphertext (32 * (du * k + dv) bytes)
+//
+ml_kem_encaps: [m: MonadRandom, m: MonadError] MlKemParam -> Array U8 -> m (Array U8, Array U8);
+ml_kem_encaps = |param, ek| (
+    undefined("not impl")
+);
+
+// 7.3 ML-KEM Decapsulation
+
+//
+// # Parameters
+// - `param`: the ML-KEM parameter sets
+// - `dk`: the decapsulation key (768 * k + 96 bytes)
+// - `c`: the ciphertext (32 * (du * k + dv) bytes)
+//
+// # Returns
+// - `__K`: a shared secret key (32 bytes)
+//
+ml_kem_decaps: [m: MonadRandom, m: MonadError] MlKemParam -> Array U8 -> Array U8 -> m (Array U8);
+ml_kem_decaps = |param, dk, c| (
+    undefined("not impl")
+);
+
 
 namespace _Private {
 
@@ -77,11 +132,10 @@ ensure_size = |n, f| (
     )
 );
 
-add_poly: Array Zq -> Array Zq -> Array Zq;
-add_poly = |f, g| (
-    let f = f.ensure_size(_n);
-    let g = g.ensure_size(_n);
-    Array::from_map(_n, |i| f.@(i) + g.@(i))
+map_poly: (a -> a -> a) -> Array a -> Array a -> Array a;
+map_poly = |op, f, g| (
+    if f.@size != g.@size { undefined("size unmatch") };
+    Array::from_map(f.@size, |i| op(f.@(i), g.@(i)))
 );
 
 type Rq = unbox struct {
@@ -90,25 +144,12 @@ type Rq = unbox struct {
 
 namespace Rq {
     make: Array Zq -> Rq;
-    make = |poly| Rq { poly };
-
-    compress_rq: I64 -> Rq -> Array I64;
-    compress_rq = |d, a| a.@poly.map(compress(d));
-
-    decompress_rq: I64 -> Array I64 -> Rq;
-    decompress_rq = |d, arr| Rq::make $ arr.map(decompress(d));
-
-    /*
-    byte_encode_rq: I64 -> Rq -> Array U8;
-    byte_encode_rq = |d, a| byte_encode(d, a.@poly.map(i64));
-
-    byte_decode_rq: I64 -> Array U8 -> Rq;
-    byte_decode_rq = |d, b| Rq::make $ byte_decode(d, b).map(zq);
-    */
+    make = |poly| Rq { poly: poly.ensure_size(_n) };
 }
 
 impl Rq: Zero { zero = Rq::make $ [].ensure_size(_n); }
-impl Rq: Add { add = |f, g| Rq::make $ add_poly(f.@poly, g.@poly); }
+impl Rq: Add { add = |f, g| Rq::make $ map_poly(add, f.@poly, g.@poly); }
+impl Rq: Sub { sub = |f, g| Rq::make $ map_poly(sub, f.@poly, g.@poly); }
 
 type Tq = unbox struct {
     poly: Array Zq
@@ -116,17 +157,12 @@ type Tq = unbox struct {
 
 namespace Tq {
     make: Array Zq -> Tq;
-    make = |poly| Tq { poly };
+    make = |poly| Tq { poly: poly.ensure_size(_n) };
 
-    byte_encode_tq: I64 -> Tq -> Array U8;
-    byte_encode_tq = |d, ah| byte_encode(d, ah.@poly.map(i64));
-
-    byte_decode_tq: I64 -> Array U8 -> Tq;
-    byte_decode_tq = |d, b| Tq::make $ byte_decode(d, b).map(zq);
 }
 
 impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
-impl Tq: Add { add = |fh, gh| Tq::make $ add_poly(fh.@poly, gh.@poly); }
+impl Tq: Add { add = |fh, gh| Tq::make $ map_poly(add, fh.@poly, gh.@poly); }
 impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
 
 mul_mat_vec: [a:Additive, a:Mul] Array (Array a) -> Array a -> Array a;
@@ -212,12 +248,19 @@ compress = |d, x| (
     y % dd
 );
 
+compress_rq: I64 -> Rq -> Array I64;
+compress_rq = |d, a| a.@poly.map(compress(d));
+
+
 decompress: I64 -> I64 -> Zq;
 decompress = |d, y| (
     let dd = 1.shift_left(d);
     let x = (_q * y + dd/2) / dd;      // round to nearest integer
     zq(x)
 );
+
+decompress_rq: I64 -> Array I64 -> Rq;
+decompress_rq = |d, arr| Rq::make $ arr.map(decompress(d));
 
 // p.21 Encoding and decoding
 
@@ -239,6 +282,13 @@ byte_encode = |d, f| (
     )
 );
 
+//byte_encode_rq: I64 -> Rq -> Array U8;
+//byte_encode_rq = |d, a| byte_encode(d, a.@poly.map(i64));
+
+byte_encode_tq: I64 -> Tq -> Array U8;
+byte_encode_tq = |d, ah| byte_encode(d, ah.@poly.map(i64));
+
+
 byte_decode: I64 -> Array U8 -> Array I64;
 byte_decode = |d, b| (
     Array::from_map(256, |i|
@@ -252,6 +302,11 @@ byte_decode = |d, b| (
     )
 );
 
+//byte_decode_rq: I64 -> Array U8 -> Rq;
+//byte_decode_rq = |d, b| Rq::make $ byte_decode(d, b).map(zq);
+
+byte_decode_tq: I64 -> Array U8 -> Tq;
+byte_decode_tq = |d, b| Tq::make $ byte_decode(d, b).map(zq);
 
 //-------------------------------------------
 // p.22 4.2.2 Sampling Algorithms
@@ -460,6 +515,26 @@ k_pke_encrypt = |param, ek_pke, m, r| (
     c1.append(c2)
 );
 
+// 5.3 K-PKE Decryption
+
+k_pke_decrypt: MlKemParam -> Array U8 -> Array U8 -> Array U8;
+k_pke_decrypt = |param, dk_pke, c| (
+    let MlKemParam { k, du, dv, _ } = param;
+    let c1 = c.get_sub(0, 32 * du * k);
+    let c2 = c.get_sub(32 * du * k, 32 * (du * k + dv));
+    let u_dash: Array Rq = Array::from_map(k, |i|
+        decompress_rq(du, byte_decode(du, c1.get_sub(32 * du * i, 32 * du * (i+1))))
+    );
+    let v_dash: Rq = decompress_rq(dv, byte_decode(dv, c2));
+    let sh: Array Tq = Array::from_map(k, |i|
+        byte_decode_tq(12, dk_pke.get_sub(384*i, 384*(i+1)))
+    );
+    let w: Rq = v_dash - nttinv(mul_vec_vec(sh, u_dash.map(ntt)));
+    let m = byte_encode(1, compress_rq(1, w));
+    m
+);
+
+
 // 6. Main Internal Algorithms
 
 // 6.1 Internal Key Generation
@@ -470,6 +545,32 @@ ml_kem_keygen_internal = |param, d, z| (
     let ek = ek_pke;
     let dk = dk_pke.append(ek).append(hash_h(ek)).append(z);
     (ek, dk)
+);
+
+// 6.2 Internal Encapsulation
+
+ml_kem_encaps_internal: MlKemParam -> Array U8 -> Array U8 -> (Array U8, Array U8);
+ml_kem_encaps_internal = |param, ek, m| (
+    let (k, r) = hash_g(m.append(hash_h(ek)));
+    let c = k_pke_encrypt(param, ek, m, r);
+    (k, c)
+);
+
+// 6.3 Internal Decapsulation
+
+ml_kem_decaps_internal: MlKemParam -> Array U8 -> Array U8 -> Array U8;
+ml_kem_decaps_internal = |param, dk, c| (
+    let MlKemParam { k, _ } = param;
+    let dk_pke = dk.get_sub(0, 384 * k);
+    let ek_pke = dk.get_sub(384 * k, 768 * k + 32);
+    let h = dk.get_sub(768 * k + 32, 768 * k + 64);
+    let z = dk.get_sub(768 * k + 64, 768 * k + 96);
+    let m_dash = k_pke_decrypt(param, dk_pke, c);
+    let (k_dash, r_dash) = hash_g(m_dash.append(h));
+    let k_bar = hash_j(z.append(c));
+    let c_dash = k_pke_encrypt(param, ek_pke, m_dash, r_dash);
+    let k_dash = if c != c_dash { k_bar } else { k_dash };
+    k_dash
 );
 
 //-------------------------------------------

@@ -1,0 +1,118 @@
+// ML-KEMの検証用プログラム。
+// テストデータを含んだJSONファイルを事前にローカルにダウンロードしておく必要がある。
+//
+// 具体的には、下記のコマンドを実行する。
+// ```
+// $ mkdir .local
+// $ cd .local
+// $ wget https://raw.githubusercontent.com/usnistgov/ACVP-Server/refs/heads/master/gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json -O keygen.json
+// $ wget https://raw.githubusercontent.com/usnistgov/ACVP-Server/refs/heads/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203-tr1/internalProjection.json -O encap_decap.json
+// ```
+module Main;
+
+import Minilib.Crypto.Cipher.Ml.MlKem;
+import Minilib.Encoding.Json;
+import Minilib.Encoding.Json.JsonDecoder;
+import Minilib.Collection.OrderedMap;
+import Minilib.Monad.IO;
+import Minilib.Monad.Error;
+import Minilib.Testing.UnitTest;
+import Minilib.Text.Hex;
+import Minilib.Trait.Traversable;
+
+get_child: [m: MonadError] String -> Json -> m Json;
+get_child = |name, json| (
+    if json.is_object {
+        let opt = json.as_object.find(name);
+        if opt.is_none { error("name not found: " + name) };
+        pure $ opt.as_some
+    };
+    if json.is_array {
+        let arr = json.as_array;
+        let i: I64 = *name.from_string.lift_result;
+        if !(0 <= i && i < arr.@size) { error("index out of range") };
+        pure $ arr.@(i)
+    };
+    error("not an object nor an array")
+);
+
+get_string: [m: MonadError] String -> Json -> m String;
+get_string = |name, json| (
+    let c = *json.get_child(name);
+    if !c.is_string { error("not a string") };
+    pure $ c.as_string
+);
+
+get_bytes: [m: MonadError] String -> Json -> m (Array U8);
+get_bytes = |name, json| (
+    let str = *json.get_string(name);
+    str.from_string_hex.lift_result
+);
+
+get_number: [m: MonadError] String -> Json -> m F64;
+get_number = |name, json| (
+    let c = *json.get_child(name);
+    if !c.is_number { error("not a number") };
+    pure $ c.as_number
+);
+
+get_array: [m: MonadError] String -> Json -> m (Array Json);
+get_array = |name, json| (
+    let c = *json.get_child(name);
+    if !c.is_array { error("not an array") };
+    pure $ c.as_array
+);
+
+query_path: [m: MonadError] Array String -> Json -> m Json;
+query_path = |path, json| (
+    path.to_iter.fold_m(
+        json, |name, json|
+        json.get_child(name)
+    )
+);
+
+test_ml_kem_keygen_internal: TestCase;
+test_ml_kem_keygen_internal = (
+    make_test("test_ml_kem_keygen_internal") $ |_|
+    let text = *read_file_string(".local/keygen.json");
+    emprintln("read file done");;
+    let json = *JsonDecoder::decode(text).lift_result;
+    emprintln("json decode done");;
+    let test_groups = *json.get_array("testGroups");
+    test_groups.to_iter.foreach_m(|test_group|
+        let tgId = (*test_group.get_number("tgId")).i64;
+        let parameter_set = *test_group.get_string("parameterSet");
+        emprintln("=======================");;
+        emprintln("tgId=" + tgId.to_string + ": " + parameter_set);;
+        let param = *if parameter_set == "ML-KEM-512" { pure $ ml_kem_512 }
+        else if parameter_set == "ML-KEM-768" { pure $ ml_kem_768 }
+        else if parameter_set == "ML-KEM-1024" { pure $ ml_kem_1024 }
+        else { error("unknown parameter set: " + parameter_set) };
+        let tests = *test_group.get_array("tests");
+        tests.to_iter.foreach_m(|test|
+            let tcId = (*test.get_number("tcId")).i64;
+            emprintln("tcId=" + tcId.to_string);;
+            let z = *test.get_bytes("z");
+            let d = *test.get_bytes("d");
+            let ek_expected = *test.get_bytes("ek");
+            let dk_expected = *test.get_bytes("dk");
+            let (ek, dk) = ml_kem_keygen_internal(param, d, z);
+            assert_equal("ek", ek_expected.to_string_hex, ek.to_string_hex);;
+            assert_equal("dk", dk_expected.to_string_hex, dk.to_string_hex);;
+            pure()
+        )
+    )
+);
+
+test_ml_kem_encaps_internal: TestCase;
+test_ml_kem_encaps_internal = (
+    make_test("test_ml_kem_encaps_internal") $ |_|
+    undefined("not impl")
+);
+
+main: IO () = (
+    [
+        test_ml_kem_keygen_internal,
+    ].run_test_driver
+);
+

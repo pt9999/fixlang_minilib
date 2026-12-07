@@ -71,6 +71,14 @@ query_path = |path, json| (
     )
 );
 
+get_param: [m: MonadError] String -> m MlKemParam;
+get_param = |parameter_set| (
+    if parameter_set == "ML-KEM-512" { pure $ ml_kem_512 }
+    else if parameter_set == "ML-KEM-768" { pure $ ml_kem_768 }
+    else if parameter_set == "ML-KEM-1024" { pure $ ml_kem_1024 }
+    else { error("unknown parameter set: " + parameter_set) }
+);
+
 test_ml_kem_keygen_internal: TestCase;
 test_ml_kem_keygen_internal = (
     make_test("test_ml_kem_keygen_internal") $ |_|
@@ -84,10 +92,7 @@ test_ml_kem_keygen_internal = (
         let parameter_set = *test_group.get_string("parameterSet");
         emprintln("=======================");;
         emprintln("tgId=" + tgId.to_string + ": " + parameter_set);;
-        let param = *if parameter_set == "ML-KEM-512" { pure $ ml_kem_512 }
-        else if parameter_set == "ML-KEM-768" { pure $ ml_kem_768 }
-        else if parameter_set == "ML-KEM-1024" { pure $ ml_kem_1024 }
-        else { error("unknown parameter set: " + parameter_set) };
+        let param = *get_param(parameter_set);
         let tests = *test_group.get_array("tests");
         tests.to_iter.foreach_m(|test|
             let tcId = (*test.get_number("tcId")).i64;
@@ -107,12 +112,51 @@ test_ml_kem_keygen_internal = (
 test_ml_kem_encaps_internal: TestCase;
 test_ml_kem_encaps_internal = (
     make_test("test_ml_kem_encaps_internal") $ |_|
-    undefined("not impl")
+    let text = *read_file_string(".local/encap_decap.json");
+    emprintln("read file done");;
+    let json = *JsonDecoder::decode(text).lift_result;
+    emprintln("json decode done");;
+    let test_groups = *json.get_array("testGroups");
+    test_groups.to_iter.foreach_m(|test_group|
+        let tgId = (*test_group.get_number("tgId")).i64;
+        let parameter_set = *test_group.get_string("parameterSet");
+        let function = *test_group.get_string("function");
+        emprintln("=======================");;
+        emprintln("tgId=" + tgId.to_string + ": " + function + ": " + parameter_set);;
+        let param = *get_param(parameter_set);
+        let tests = *test_group.get_array("tests");
+        tests.to_iter.foreach_m(|test|
+            let tcId = (*test.get_number("tcId")).i64;
+            emprintln("tcId=" + tcId.to_string);;
+            if function == "encapsulation" {
+                let ek = *test.get_bytes("ek");
+                let dk = *test.get_bytes("dk");
+                let m = *test.get_bytes("m");
+                let k_expected = *test.get_bytes("k");
+                let c_expected = *test.get_bytes("c");
+                let (k, c) = ml_kem_encaps_internal(param, ek, m);
+                assert_equal("k", k_expected.to_string_hex, k.to_string_hex);;
+                assert_equal("c", c_expected.to_string_hex, c.to_string_hex);;
+                pure()
+            } else if function == "decapsulation" {
+                let dk = *test.get_bytes("dk");
+                let c = *test.get_bytes("c");
+                let k_expected = *test.get_bytes("k");
+                let reason = *test.get_string("reason");
+                let k = ml_kem_decaps_internal(param, dk, c);
+                // although the `reason` may be valid or invalid, `k` should be equal
+                assert_equal("k", k_expected.to_string_hex, k.to_string_hex)
+            } else {
+                emprintln("unsupported function: " + function)
+            }
+        )
+    )
 );
 
 main: IO () = (
     [
         test_ml_kem_keygen_internal,
+        test_ml_kem_encaps_internal,
     ].run_test_driver
 );
 

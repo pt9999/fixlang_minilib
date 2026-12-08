@@ -54,35 +54,68 @@ ml_kem_keygen = |param| (
 
 // 7.2 ML-KEM Encapsulation
 
+// ML-KEM Encapsulation key check: Checks a candidate encapsulation key.
+//
+// # Parameters
+// - `param`: the ML-KEM parameter sets
+// - `ek`: the candidate encapsulation key
+//
+ml_kem_encaps_check: [m: MonadError] MlKemParam -> Array U8 -> m ();
+ml_kem_encaps_check = |param, ek| (
+    let MlKemParam { k, _ } = param;
+    if ek.@size != 384 * k + 32 { error("type check failed") };
+    let test = byte_encode_tq(12, byte_decode_tq(12, ek.get_sub(0, 384 * k)));
+    if test != ek.get_sub(0, 384 * k) { error("modulus check failed") };
+    pure()
+);
+
 // ML-KEM Encapsulation: Generates a shared secret key and an associated ciphertext, using the encapsulation key.
 //
 // # Parameters
 // - `param`: the ML-KEM parameter sets
-// - `ek`: the encapsulation key (384 * k + 32 bytes)
+// - `ek`: the checked encapsulation key (384 * k + 32 bytes), which must have been checked beforehand using `ml_kem_encaps_check`.
 //
 // # Returns
 // - `__K`: a shared secret key (32 bytes)
 // - `c`: a ciphertext (32 * (du * k + dv) bytes)
 //
-ml_kem_encaps: [m: MonadRandom, m: MonadError] MlKemParam -> Array U8 -> m (Array U8, Array U8);
+ml_kem_encaps: [m: MonadRandom] MlKemParam -> Array U8 -> m (Array U8, Array U8);
 ml_kem_encaps = |param, ek| (
-    undefined("not impl")
+    let m = *random_bytes(32);
+    pure $ ml_kem_encaps_internal(param, ek, m)
 );
 
 // 7.3 ML-KEM Decapsulation
 
+// ML-KEM Decapsulation input check: Checks a candidate decapsulation key and ciphertext.
+//
+// # Parameters
+// - `dk`: the candidate decapsulation key
+// - `c`: the ciphertext
+//
+ml_kem_decaps_check: [m: MonadError] MlKemParam -> Array U8 -> Array U8 -> m ();
+ml_kem_decaps_check = |param, dk, c| (
+    let MlKemParam { k, du, dv, _ } = param;
+    if c.@size != 32 * (du * k + dv) { error("ciphertext type check failed") };
+    if dk.@size != 768 * k + 96 { error("decapsulation key type check failed") };
+    let test = hash_h(dk.get_sub(384 * k, 768 * k + 32));
+    if test != dk.get_sub(768 * k + 32, 768 * k + 64) { error("hash check failed") };
+    pure()
+);
+
+// ML-KEM Decapsulation: Produces a shared secret key from a ciphertext, using the decapsulation key.
 //
 // # Parameters
 // - `param`: the ML-KEM parameter sets
-// - `dk`: the decapsulation key (768 * k + 96 bytes)
-// - `c`: the ciphertext (32 * (du * k + dv) bytes)
+// - `dk`: the checked decapsulation key (768 * k + 96 bytes)
+// - `c`: the checked ciphertext (32 * (du * k + dv) bytes)
 //
 // # Returns
 // - `__K`: a shared secret key (32 bytes)
 //
-ml_kem_decaps: [m: MonadRandom, m: MonadError] MlKemParam -> Array U8 -> Array U8 -> m (Array U8);
+ml_kem_decaps: [m: Monad] MlKemParam -> Array U8 -> Array U8 -> m (Array U8);
 ml_kem_decaps = |param, dk, c| (
-    undefined("not impl")
+    pure $ ml_kem_decaps_internal(param, dk, c)
 );
 
 

@@ -17,6 +17,7 @@ import Minilib.Collection.OrderedMap;
 import Minilib.Monad.IO;
 import Minilib.Monad.Error;
 import Minilib.Testing.UnitTest;
+import Minilib.Text.StringEx;
 import Minilib.Text.Hex;
 import Minilib.Trait.Traversable;
 
@@ -49,11 +50,18 @@ get_bytes = |name, json| (
     str.from_string_hex.lift_result
 );
 
-get_number: [m: MonadError] String -> Json -> m F64;
-get_number = |name, json| (
+get_bool: [m: MonadError] String -> Json -> m Bool;
+get_bool = |name, json| (
+    let c = *json.get_child(name);
+    if !c.is_bool { error("not a bool") };
+    pure $ c.as_bool
+);
+
+get_int: [m: MonadError] String -> Json -> m I64;
+get_int = |name, json| (
     let c = *json.get_child(name);
     if !c.is_number { error("not a number") };
-    pure $ c.as_number
+    pure $ c.as_number.i64
 );
 
 get_array: [m: MonadError] String -> Json -> m (Array Json);
@@ -61,14 +69,6 @@ get_array = |name, json| (
     let c = *json.get_child(name);
     if !c.is_array { error("not an array") };
     pure $ c.as_array
-);
-
-query_path: [m: MonadError] Array String -> Json -> m Json;
-query_path = |path, json| (
-    path.to_iter.fold_m(
-        json, |name, json|
-        json.get_child(name)
-    )
 );
 
 get_param: [m: MonadError] String -> m MlKemParam;
@@ -79,78 +79,108 @@ get_param = |parameter_set| (
     else { error("unknown parameter set: " + parameter_set) }
 );
 
+run: Lazy a -> a;
+run = |f| f();
+
 test_ml_kem_keygen_internal: TestCase;
-test_ml_kem_keygen_internal = (
-    make_test("test_ml_kem_keygen_internal") $ |_|
+test_ml_kem_keygen_internal = |_|(
+    // note TestCase is just a `Lazy IOFail (I64, I64)`, so we create `Array TestCase` from the json, and run them
     let text = *read_file_string(".local/keygen.json");
-    emprintln("read file done");;
     let json = *JsonDecoder::decode(text).lift_result;
-    emprintln("json decode done");;
     let test_groups = *json.get_array("testGroups");
-    test_groups.to_iter.foreach_m(|test_group|
-        let tgId = (*test_group.get_number("tgId")).i64;
-        let parameter_set = *test_group.get_string("parameterSet");
-        emprintln("=======================");;
-        emprintln("tgId=" + tgId.to_string + ": " + parameter_set);;
-        let param = *get_param(parameter_set);
-        let tests = *test_group.get_array("tests");
-        tests.to_iter.foreach_m(|test|
-            let tcId = (*test.get_number("tcId")).i64;
-            emprintln("tcId=" + tcId.to_string);;
-            let z = *test.get_bytes("z");
-            let d = *test.get_bytes("d");
-            let ek_expected = *test.get_bytes("ek");
-            let dk_expected = *test.get_bytes("dk");
-            let (ek, dk) = ml_kem_keygen_internal(param, d, z);
-            assert_equal("ek", ek_expected.to_string_hex, ek.to_string_hex);;
-            assert_equal("dk", dk_expected.to_string_hex, dk.to_string_hex);;
-            pure()
-        )
-    )
+    let testcases: Array TestCase = *(
+        test_groups.to_iter.map(|test_group|
+            let tgId = *test_group.get_int("tgId");
+            let test_type = *test_group.get_string("testType");
+            let function = "keygen";
+            let parameter_set = *test_group.get_string("parameterSet");
+            let tests = *test_group.get_array("tests");
+            tests.to_iter.map(|test|
+                let tcId = *test.get_int("tcId");
+                let test_name = (tgId, tcId, test_type, function, parameter_set)
+                    .format("tgId:{} tcId:{} {} {} {}");
+                let testcase = make_test(test_name) $ |_| (
+                    let z = *test.get_bytes("z");
+                    let d = *test.get_bytes("d");
+                    let ek_expected = *test.get_bytes("ek");
+                    let dk_expected = *test.get_bytes("dk");
+                    let param = *get_param(parameter_set);
+                    let (ek, dk) = ml_kem_keygen_internal(param, d, z);
+                    assert_equal("ek", ek_expected.to_string_hex, ek.to_string_hex);;
+                    assert_equal("dk", dk_expected.to_string_hex, dk.to_string_hex);;
+                    pure()
+                );
+                pure $ testcase
+            ).collect_m: IOFail (Array TestCase)
+        ).collect_m.map(flatten): IOFail (Array TestCase)
+    );
+    testcases.run_tests.run
 );
 
 test_ml_kem_encaps_internal: TestCase;
-test_ml_kem_encaps_internal = (
-    make_test("test_ml_kem_encaps_internal") $ |_|
+test_ml_kem_encaps_internal = |_| (
     let text = *read_file_string(".local/encap_decap.json");
-    emprintln("read file done");;
     let json = *JsonDecoder::decode(text).lift_result;
-    emprintln("json decode done");;
     let test_groups = *json.get_array("testGroups");
-    test_groups.to_iter.foreach_m(|test_group|
-        let tgId = (*test_group.get_number("tgId")).i64;
-        let parameter_set = *test_group.get_string("parameterSet");
-        let function = *test_group.get_string("function");
-        emprintln("=======================");;
-        emprintln("tgId=" + tgId.to_string + ": " + function + ": " + parameter_set);;
-        let param = *get_param(parameter_set);
-        let tests = *test_group.get_array("tests");
-        tests.to_iter.foreach_m(|test|
-            let tcId = (*test.get_number("tcId")).i64;
-            emprintln("tcId=" + tcId.to_string);;
-            if function == "encapsulation" {
-                let ek = *test.get_bytes("ek");
-                let dk = *test.get_bytes("dk");
-                let m = *test.get_bytes("m");
-                let k_expected = *test.get_bytes("k");
-                let c_expected = *test.get_bytes("c");
-                let (k, c) = ml_kem_encaps_internal(param, ek, m);
-                assert_equal("k", k_expected.to_string_hex, k.to_string_hex);;
-                assert_equal("c", c_expected.to_string_hex, c.to_string_hex);;
-                pure()
-            } else if function == "decapsulation" {
-                let dk = *test.get_bytes("dk");
-                let c = *test.get_bytes("c");
-                let k_expected = *test.get_bytes("k");
-                let reason = *test.get_string("reason");
-                let k = ml_kem_decaps_internal(param, dk, c);
-                // although the `reason` may be valid or invalid, `k` should be equal
-                assert_equal("k", k_expected.to_string_hex, k.to_string_hex)
-            } else {
-                emprintln("unsupported function: " + function)
-            }
-        )
-    )
+    let testcases: Array TestCase = *(
+        test_groups.to_iter.map(|test_group|
+            let tgId = *test_group.get_int("tgId");
+            let test_type = *test_group.get_string("testType");
+            let parameter_set = *test_group.get_string("parameterSet");
+            let function = *test_group.get_string("function");
+            let key_format = *test_group.get_string("keyFormat");
+            let tests = *test_group.get_array("tests");
+            tests.to_iter.map(|test|
+                let tcId = *test.get_int("tcId");
+                let test_name = (tgId, tcId).format("tgId:{} tcId:{}");
+                let test_name = (test_name, test_type, function, parameter_set, key_format)
+                    .format("{} {} {} {} {}");
+                pure $ testbody_ml_kem_encaps_internal(test_group, test, test_name)
+            ).collect_m: IOFail (Array TestCase)
+        ).collect_m.map(flatten): IOFail (Array TestCase)
+    );
+    testcases.run_tests.run
+);
+
+testbody_ml_kem_encaps_internal: Json -> Json -> String -> TestCase;
+testbody_ml_kem_encaps_internal = |test_group, test, test_name| (
+    make_test(test_name) $ |_|
+    let parameter_set = *test_group.get_string("parameterSet");
+    let param = *get_param(parameter_set);
+    let function = *test_group.get_string("function");
+    if function == "encapsulation" {
+        let ek = *test.get_bytes("ek");
+        let dk = *test.get_bytes("dk");
+        let m = *test.get_bytes("m");
+        let k_expected = *test.get_bytes("k");
+        let c_expected = *test.get_bytes("c");
+        let (k, c) = ml_kem_encaps_internal(param, ek, m);
+        assert_equal("k", k_expected.to_string_hex, k.to_string_hex);;
+        assert_equal("c", c_expected.to_string_hex, c.to_string_hex);;
+        pure()
+    } else if function == "decapsulation" {
+        let dk = *test.get_bytes("dk");
+        let c = *test.get_bytes("c");
+        let k_expected = *test.get_bytes("k");
+        let reason = *test.get_string("reason");
+        let k = ml_kem_decaps_internal(param, dk, c);
+        // although the `reason` may be valid or invalid, `k` should be equal
+        assert_equal("k", k_expected.to_string_hex, k.to_string_hex)
+    } else if function == "encapsulationKeyCheck" {
+        let ek = *test.get_bytes("ek");
+        let test_passed = *test.get_bool("testPassed");
+        let res: Result ErrMsg () = ml_kem_encaps_check(param, ek);
+        assert_equal("test_passed", test_passed, res.is_ok)
+    } else if function == "decapsulationKeyCheck" {
+        let dk = *test.get_bytes("dk");
+        let c = Array::fill(32, 0_U8); // no "c" field
+        let test_passed = *test.get_bool("testPassed");
+        let res: Result ErrMsg () = ml_kem_decaps_check(param, dk, c);
+        assert_equal("test_passed", test_passed, res.is_ok)
+
+    } else {
+        error("unsupported function: " + function)
+    }
 );
 
 main: IO () = (

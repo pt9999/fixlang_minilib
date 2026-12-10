@@ -2,34 +2,121 @@
 //
 // Implemented from specification of FIPS PUB 202:
 // http://dx.doi.org/10.6028/NIST.FIPS.202
-
+//
+// ## Example
+// You can calculate SHA-3 hash value using `SHA3::digest(digest_length, message)`.
+// `digest_length` must be either 224, 256, 384, or 512.
+//
+// ```
+// let bytes: Array U8 = ...;
+// let hash_224: Array U8 = SHA3::digest(224, bytes);
+// let hash_256: Array U8 = SHA3::digest(256, bytes);
+// let hash_384: Array U8 = SHA3::digest(384, bytes);
+// let hash_512: Array U8 = SHA3::digest(512, bytes);
+// ```
+//
+// If you want an eXtendable-Output Function (XOF), then you can use a `Shake` structure.
+//
+// ```
+// let shake = Shake::init(128);
+// let bytes: Array U8 = ...;
+// let shake = shake.absorb(bytes);
+// let bytes2: Array U8 = ...;
+// let shake = shake.absorb(bytes2);
+// ...
+// let (shake, output) = shake.squeeze(256);
+// let (shake, output2) = shake.squeeze(256);
+// ...
+// ```
 module Minilib.Crypto.SHA3;
 
 import Minilib.Common.Common;
 import Minilib.Text.Hex;
 
-sha3: I64 -> Array U8 -> Array U8;
-sha3 = |digest_length, message| (
+// Calculates SHA-3 hash value from a message.
+//
+// # Parameter
+// - `digest_length`: the bit length of the SHA-3 hash value. It must be either 224, 256, 384, or 512.
+// - `message`: a byte array
+digest: I64 -> Array U8 -> Array U8;
+digest = |digest_length, message| (
     let message = BitString::make(message, message.@size * 8);
-    let digest = sha3_bit_string(digest_length, message);
+    let digest = digest_bit_string(digest_length, message);
     digest.to_bytes
 );
 
-sha3_bit_string: I64 -> BitString -> BitString;
-sha3_bit_string = |digest_length, message| (
+// Calculates SHAKE128 or SHAKE256 output from a message.
+//
+// # Parameter
+// - `shake_length`: the shake length. It must be either 128 or 256.
+// - `message`: a byte array
+// - `d`: the bit length of output. It must be multiple of 8.
+shake: I64 -> Array U8 -> I64 -> Array U8;
+shake = |shake_length, message, d| (
+    let message = BitString::make(message, message.@size * 8);
+    let digest = shake_bit_string(shake_length, message, d);
+    digest.to_bytes
+);
+
+
+// A shake sponge. This structure can be used as an eXtendable-Output Function (XOF).
+type Shake = unbox struct {
+    sponge: Sponge
+};
+
+namespace Shake {
+    // Initializes a shake sponge.
+    //
+    // # Parameters
+    // - `shake_length`: the shake length. It must be either 128 or 256.
+    init: I64 -> Shake;
+    init = |shake_length| (
+        let s = shake_length;
+        if !(s == 128 || s == 256) {
+            undefined("shake_length must be either 128 or 256")
+        };
+        let sponge = keccak_init(s*2);
+        let sponge = sponge.set_suffix(BitString::make([0x0f_U8], 4));  // "|| 1111"
+        Shake { sponge }
+    );
+
+    // Absorbs a message into the shake sponge.
+    //
+    // # Parameters
+    // - `message`: a message
+    // - `shake`: a shake sponge
+    absorb: Array U8 -> Shake -> Shake;
+    absorb = |message, shake| (
+        let s: BitString = message.from_bytes.as_ok;
+        shake.mod_sponge(absorb(s))
+    );
+
+    // Squeezes a hashed output of the specified length from the shake sponge.
+    //
+    // Once any hashed output is squeezed, the sponge cannot absorb any additional message.
+    //
+    // # Parameters
+    // - `bit_count`: the bit count of the hashed output. It must be multiple of 8.
+    // - `shake`: a shake sponge
+    squeeze: I64 -> Shake -> (Shake, Array U8);
+    squeeze = |bit_count, shake| (
+        if bit_count % 8 != 0 {
+            undefined("bit_count must be multiple of 8")
+        };
+        shake.act_sponge(|sponge| sponge.squeeze(bit_count).swap).swap.map(to_bytes)
+    );
+}
+
+namespace _Private {
+
+digest_bit_string: I64 -> BitString -> BitString;
+digest_bit_string = |digest_length, message| (
     let d = digest_length;
     if !(d == 224 || d == 256 || d == 384 || d == 512) {
         undefined("digest_length must be either 224, 256, 384, or 512")
     };
     let message = message.append(BitString::make([0x02_U8], 2));    // "|| 01"
     keccak(d*2, message, d)
-);
-
-shake: I64 -> Array U8 -> I64 -> Array U8;
-shake = |shake_length, message, d| (
-    let message = BitString::make(message, message.@size * 8);
-    let digest = shake_bit_string(shake_length, message, d);
-    digest.to_bytes
 );
 
 shake_bit_string: I64 -> BitString -> I64 -> BitString;
@@ -42,36 +129,6 @@ shake_bit_string = |shake_length, message, d| (
     keccak(s*2, message, d)
 );
 
-type Shake = unbox struct {
-    sponge: Sponge
-};
-
-namespace Shake {
-    init: I64 -> Shake;
-    init = |shake_length| (
-        let s = shake_length;
-        if !(s == 128 || s == 256) {
-            undefined("shake_length must be either 128 or 256")
-        };
-        let sponge = keccak_init(s*2);
-        let sponge = sponge.set_suffix(BitString::make([0x0f_U8], 4));  // "|| 1111"
-        Shake { sponge }
-    );
-
-    absorb: Array U8 -> Shake -> Shake;
-    absorb = |message, shake| (
-        let s: BitString = message.from_bytes.as_ok;
-        shake.mod_sponge(absorb(s))
-    );
-
-    squeeze: I64 -> Shake -> (Shake, Array U8);
-    squeeze = |bit_count, shake| (
-        if bit_count % 8 != 0 {
-            undefined("bit_count must be multiple of 8")
-        };
-        shake.act_sponge(|sponge| sponge.squeeze(bit_count).swap).swap.map(to_bytes)
-    );
-}
 
 //-------------------------------------
 // BitString
@@ -237,8 +294,6 @@ impl BitString: Indexable {
         )
     );
 }
-
-namespace _Private {
 
 //-------------------------------------
 // Basic Operations

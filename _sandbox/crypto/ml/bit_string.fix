@@ -1,0 +1,168 @@
+module Minilib.Encoding.BitString;
+
+import Minilib.Text.Hex;
+
+//-------------------------------------
+// BitString
+
+type BitString = unbox struct {
+    data: Array U8,
+    size: I64,
+};
+
+namespace BitString {
+    make: Array U8 -> I64 -> BitString;
+    make = |bytes, size| (
+        let s = BitString {
+            data: bytes, size
+        };
+        s.truncate(size)
+    );
+
+    zeros: I64 -> BitString;
+    zeros = |size| (
+        let data = Array::fill((size+7)/8, 0_U8);
+        BitString { data, size }
+    );
+
+    get: I64 -> BitString -> Bool;
+    get = |i, s| (
+        if !(0 <= i && i < s.@size) { undefined("index out of range: (i, size)=" + (i, s.@size).to_string) };
+        s[^data][i/8].iget.bit_and(1_U8.shift_left((i%8).u8)) != 0_U8
+    );
+
+    set: I64 -> Bool -> BitString -> BitString;
+    set = |i, bit, s| (
+        if !(0 <= i && i < s.@size) { undefined("index out of range: (i, size)=" + (i, s.@size).to_string) };
+        s[^data][i/8].imod(|byte|
+            let mask = 1_U8.shift_left((i%8).u8);
+            if bit { byte.bit_or(mask) } else { byte.bit_and(mask.bit_not) }
+        )
+    );
+
+    truncate: I64 -> BitString -> BitString;
+    truncate = |n, bstr| (
+        if n < 0 { undefined("n must be non-negative") };
+        if n >= bstr.@size { bstr };
+        let data = bstr.@data.truncate((n+7)/8);
+        let r = n % 8;
+        let data = if r > 0 { data.mod(data.@size - 1, bit_and((1.shift_left(r) - 1).u8)) } else { data };
+        BitString { data, size: n }
+    );
+
+    // `a.append(b)` concatenates `b` after `a`.
+    append: BitString -> BitString -> BitString;
+    append = |b, a| (
+        let r = a.@size % 8;
+        if r == 0 {
+            BitString {
+                data: a.@data.append(b.@data),
+                size: a.@size + b.@size
+            }
+        };
+        let av = a.@data.get_last.as_some;
+        let data = a.@data.pop_back;
+        let (data, av) = b.@data.to_iter.fold(
+            (data, av), |bv, (data, av)|
+            let av = av.bit_or(bv.shift_left(r.u8));
+            let data = data.push_back(av);
+            (data, bv.shift_right((8-r).u8))
+        );
+        let data = data.push_back(av);
+        let n = a.@size + b.@size;
+        let data = data.truncate((n+7)/8);
+        BitString { data, size: n }
+    );
+
+    // `a.append_U64(v, s)` concatenates `v` as a bits of length `s` after `a`.
+    append_U64: U64 -> I64 -> BitString -> BitString;
+    append_U64 = |v, s, a| (
+        if a.@size % 8 != 0 || s % 8 != 0 { undefined("not impl") };
+        a.mod_data(|data|
+            range_step(0, s, 8).fold(
+                data, |i, data|
+                data.push_back(v.shift_right(i.u64).u8)
+            )
+        ).mod_size(add(s))
+    );
+
+    get_sub_U64: I64 -> I64 -> BitString -> U64;
+    get_sub_U64 = |begin, end, a| (
+        if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub_U64: out of range") };
+        if !(end - begin <= 64) { undefined("get_sub_U64: more than 64 bits: " + (begin, end).to_string) };
+        if !(begin % 8 == 0 && end % 8 == 0) { undefined("get_sub_U64: currently only byte boundary is supported") };
+        range_step(end / 8 - 1, begin / 8 - 1, -1).fold(
+            0_U64, |i, v|
+            v.shift_left(8_U64).bit_or(a.@data.@(i).u64)
+        )
+    );
+
+    get_sub: I64 -> I64 -> BitString -> BitString;
+    get_sub = |begin, end, a| (
+        if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub: out of range") };
+        if !(begin % 8 == 0 && end % 8 == 0) { undefined("get_sub: currently only byte boundary is supported") };
+        if begin == 0 && end == a.@size { a };
+        BitString {
+            data: a.@data.get_sub(begin / 8, end / 8),
+            size: end - begin
+        }
+    );
+
+    bit_xor: BitString -> BitString -> BitString;
+    bit_xor = |b, a| (
+        if !(a.@size == b.@size) { undefined("BitString::bit_xor: not equal size") };
+        a.mod_data(|data|
+            range(0, data.@size).fold(
+                data, |i, data|
+                data.mod(i, bit_xor(b.@data.@(i)))
+            )
+        )
+    );
+
+    to_binary_string: BitString -> String;
+    to_binary_string = |s| (
+        range(0, s.@size).map(|i| if s.get(i) { "1" } else { "0" }).join(" ")
+    );
+
+    from_binary_string: String -> Result ErrMsg BitString;
+    from_binary_string = |str| (
+        let arr: Array U8 = *str.split(" ").filter(|s|s != "").map(from_string).collect_m;
+        let n = arr.@size;
+        let s = BitString::zeros(n);
+        range(0, n).fold_m(
+            s, |i, s|
+            let v = arr.@(i);
+            if v != 0_U8 && v != 1_U8 {
+                err $ "invalid binary digit: " + v.to_string
+            };
+            pure $ s.set(i, v == 1_U8)
+        )
+    );
+}
+
+impl BitString: Eq {
+    eq = |a, b| a.@data == b.@data && a.@size == b.@size;
+}
+
+impl BitString: ToString {
+    to_string = |a| "BitString{" + a.@data.to_string_hex + ", " + a.@size.to_string + "}";
+}
+
+impl BitString: FromBytes {
+    from_bytes = |bytes| ok $ BitString::make(bytes, bytes.@size * 8);
+}
+
+impl BitString: ToBytes {
+    to_bytes = |bstr| bstr.@data;
+}
+
+impl BitString: Indexable {
+    type Index BitString = I64;
+    type Elem BitString = Bool;
+    act_at_index = |i, f, bstr| (
+        let v = bstr.get(i);
+        f(v).map(|v|
+            bstr.set(i, v)
+        )
+    );
+}

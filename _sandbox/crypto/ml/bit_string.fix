@@ -1,10 +1,15 @@
+//-------------------------------------
+// BitString
+//
+// Bit strings are strings whose elements are bits.
+//
+// In this module, a bit is represented as a boolean, where `true` stands for `1`, and `false` stands for `0`.
+//
 module Minilib.Encoding.BitString;
 
 import Minilib.Text.Hex;
 
-//-------------------------------------
-// BitString
-
+// A type that reprensents a bit string.
 type BitString = unbox struct {
     data: Array U8,
     size: I64,
@@ -33,7 +38,32 @@ zeros = |size| (
     BitString { data, size }
 );
 
-// Gets i-th bit. (1 = true, 0 = false)
+// Retrieves the specified range of a bit string as an iterator of Bool.
+//
+// # Parameters
+// - `begin`: the beginning of the range
+// - `end`: the end of the range
+// - `s`: a bit string
+get_bits: [?o: Iterator, Item ?o = Bool] I64 -> I64 -> BitString -> ?o;
+get_bits = |begin, end, s| (
+    range(begin, end).map(|i| s.get(i))
+);
+
+// Converts a bit string to an iterator of Bool.
+//
+// # Parameters
+// - `s`: a bit string
+to_iter: [?o: Iterator, Item ?o = Bool] BitString -> ?o;
+to_iter = |s| s.get_bits(0, s.@size);
+
+// Creates a bit string from an iterator of Bool.
+//
+// # Parameters
+// - `bits`: an iterator of Bool
+from_iter: [i: Iterator, Item i = Bool] i -> BitString;
+from_iter = |bits| BitString::zeros(0).append_bits(bits);
+
+// Gets i-th bit.
 //
 // # Parameters
 // - `i`: index
@@ -44,19 +74,11 @@ get = |i, s| (
     s[^data][i/8].iget.bit_and(1_U8.shift_left((i%8).u8)) != 0_U8
 );
 
-get_range: [?o: Iterator, Item ?o = Bool] I64 -> I64 -> BitString -> ?o;
-get_range = |begin, end, s| (
-    range(begin, end).map(|i| s.get(i))
-);
-
-to_iter: [?o: Iterator, Item ?o = Bool] BitString -> ?o;
-to_iter = |s| s.get_range(0, s.@size);
-
 // Sets i-th bit.
 //
 // # Parameters
 // - `i`: index
-// - `bit`: a bit (1 = true, 0 = false)
+// - `bit`: a bit
 // - `s`: a bit string
 set: I64 -> Bool -> BitString -> BitString;
 set = |i, bit, s| (
@@ -67,6 +89,11 @@ set = |i, bit, s| (
     )
 );
 
+// Appends a bit after a bit string.
+//
+// # Parameters
+// - `bit`: a bit
+// - `s`: a bit string
 push_back: Bool -> BitString -> BitString;
 push_back = |bit, s| (
     let s = if s.@size >= s.@data.@size * 8 { s.mod_data(push_back(0_U8)) } else { s };
@@ -119,9 +146,14 @@ append = |b, a| (
     BitString { data, size: n }
 );
 
-append_range: [i: Iterator, Item i = Bool] i -> BitString -> BitString;
-append_range = |itor, s| (
-    itor.fold(s, push_back)
+// Appends bits after a bit string.
+//
+// # Parameters
+// - `bits`: an iterator of Bool
+// - `s`: a bit string
+append_bits: [i: Iterator, Item i = Bool] i -> BitString -> BitString;
+append_bits = |bits, s| (
+    bits.fold(s, push_back)
 );
 
 // Converts an unsigned integer to bits of specified length, and append it to a bit string.
@@ -181,28 +213,40 @@ bit_xor = |b, a| (
     )
 );
 
+// Converts a bit string to a binary string (for example "0 1 1 0").
+//
+// # Parameters
+// - `s`: a bit string
 to_binary_string: BitString -> String;
 to_binary_string = |s| (
    s.to_iter.to_binary_string
 );
 
+// Converts a bit string from a binary string.
+//
+// # Parameters
+// - `str`: a binary string, for example "0 1 1 0"
 from_binary_string: String -> Result ErrMsg BitString;
 from_binary_string = |str| (
     let arr: Array Bool = *str.Bits::from_binary_string;
-    let n = arr.@size;
-    let s = BitString::zeros(n);
-    pure $ range(0, n).fold(
-        s, |i, s|
-        s.set(i, arr.@(i))
-    )
+    pure $ BitString::from_iter $ arr.to_iter
 );
 
+// Iterators of bits.
 namespace Bits {
+    // Converts an iterator of bits to a binary string (for example "0 1 1 0").
+    //
+    // # Parameters
+    // - `bits`: an iterator of bits
     to_binary_string: [i: Iterator, Item i = Bool] i -> String;
-    to_binary_string = |itor| (
-        itor.map(|bit| if bit { "1" } else { "0" }).join(" ")
+    to_binary_string = |bits| (
+        bits.map(|bit| if bit { "1" } else { "0" }).join(" ")
     );
 
+    // Converts a binary string to an array of bits.
+    //
+    // # Parameters
+    // - `str`: a binary string, for example "0 1 1 0"
     from_binary_string: String -> Result ErrMsg (Array Bool);
     from_binary_string = |str| (
         str.split(" ").filter(|s|s != "")
@@ -213,6 +257,42 @@ namespace Bits {
             };
             pure $ v == 1_U8
         ).collect_m
+    );
+
+    // An iterator type for U64 to bits conversion.
+    type U64BitIterator = unbox struct {
+        v: U64,
+        len: I64,
+    };
+    impl U64BitIterator: Iterator {
+        type Item U64BitIterator = Bool;
+        advance = |U64BitIterator { v, len }| (
+            if len <= 0 { none() };
+            some $ (U64BitIterator { v: v.shift_right(1_U64), len: len - 1 },
+                    v.bit_and(1_U64) != 0_U64)
+        );
+    }
+
+    // Converts an unsigned integer to bits.
+    //
+    // # Parameters
+    // - `v`: an unsigned integer
+    // - `len`: length of bits
+    to_bits: [?o: Iterator, Item ?o = Bool] U64 -> I64 -> ?o;
+    to_bits = |v, len| U64BitIterator { v, len };
+
+    // Converts an unsigned integer from
+    //
+    // # Parameters
+    // - `bits`: an iterator of bits
+    // - `len`: length of bits
+    from_bits: [i: Iterator, Item i = Bool] i -> I64 -> U64;
+    from_bits = |bits, len| (
+        bits.zip(count_up(0)).loop_iter(
+            0_U64, |(bit, i), v|
+            if i >= len || i >= 64 { break $ v };
+            continue $ if bit { v.bit_or(1_U64.shift_left(i.u64)) } else { v }
+        )
     );
 }
 

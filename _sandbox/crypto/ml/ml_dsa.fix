@@ -204,10 +204,12 @@ map_poly = |op, f, g| (
     Array::from_map(f.@size, |i| op(f.@(i), g.@(i)))
 );
 
+// The ring of single-variable polynomials over `a` modulo X^256 + 1
 type R a = unbox struct {
     poly: Array a
 };
 
+// The ring of single-variable polynomials over Zq modulo X^256 + 1
 type Rq = R Zq;
 
 namespace R {
@@ -219,6 +221,7 @@ impl [a: Zero] R a: Zero { zero = Rq::make $ [].ensure_size(_n); }
 impl [a: Add]  R a: Add { add = |f, g| Rq::make $ map_poly(add, f.@poly, g.@poly); }
 impl [a: Sub]  R a: Sub { sub = |f, g| Rq::make $ map_poly(sub, f.@poly, g.@poly); }
 
+// Direct product of 256 copies of Zq.
 type Tq = unbox struct {
     poly: Array Zq
 };
@@ -231,6 +234,8 @@ namespace Tq {
 
 impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
 impl Tq: Add { add = |fh, gh| Tq::make $ map_poly(add, fh.@poly, gh.@poly); }
+
+// not same as ML-KEM.
 impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
 
 transpose_mat: Array (Array a) -> Array (Array a);
@@ -328,78 +333,36 @@ coeff_from_half_byte = |param, b| (
 
 simple_bit_pack: R I64 -> I64 -> Array U8;
 simple_bit_pack = |w, b| (
+    let l = bitlen(b);
     let z = BitString::zeros(0);
-
+    let z = w.@poly.to_iter.fold(
+        z, |wi, z|
+        z.append_bits(to_bits(wi.u64, l))
+    );
+    z.to_bytes
 );
 
-
-compress: I64 -> Zq -> I64;
-compress = |d, x| (
-    let x = x.i64;
-    let dd = 1.shift_left(d);
-    let y = (dd * x + _q/2) / _q;    // round to nearest integer
-    y % dd
+bit_pack: R I64 -> I64 -> I64 -> Array U8;
+bit_pack = |w, a, b| (
+    let l = bitlen(a + b);
+    let z = BitString::zeros(0);
+    let z = w.@poly.to_iter.fold(
+        z, |wi, z|
+        z.append_bits(to_bits((b - wi).u64, l))
+    );
+    z.to_bytes
 );
 
-compress_rq: I64 -> Rq -> Array I64;
-compress_rq = |d, a| a.@poly.map(compress(d));
-
-
-decompress: I64 -> I64 -> Zq;
-decompress = |d, y| (
-    let dd = 1.shift_left(d);
-    let x = (_q * y + dd/2) / dd;      // round to nearest integer
-    zq(x)
-);
-
-decompress_rq: I64 -> Array I64 -> Rq;
-decompress_rq = |d, arr| Rq::make $ arr.map(decompress(d));
-
-// p.21 Encoding and decoding
-
-// f: integer array in Z_m^256, where m = 2^d if d < 12, and m = q if d = 12.
-byte_encode: I64 -> Array I64 -> Array U8;
-byte_encode = |d, f| (
-    let b = Array::fill(32 * d, 0_U8);
-    range(0, 256).fold(
-        b, |i, b|
-        let a = f.@(i);
-        range(0, d).fold(
-            b, |j, b|
-            if a.bit_and(1.shift_left(j)) == 0 { b };
-            let idx = i * d + j;
-            let byte_idx = idx.shift_right(3);
-            let bit_idx = idx.bit_and(7);
-            b.mod(byte_idx, bit_or(1_U8.shift_left(bit_idx.u8)))
-        )
+simple_bit_unpack: Array U8 -> I64 -> R I64;
+simple_bit_unpack = |v, b| (
+    let c = bitlen(b);
+    if v.@size != 32 * c { undefined("invalid size of v") };
+    let z: BitString = v.from_bytes.as_ok;
+    let w = Array::from_map(256, |i|
+        z.get_bits(i*c, (i+1)*c).from_bits(c)
     )
+    R::make(w)
 );
-
-//byte_encode_rq: I64 -> Rq -> Array U8;
-//byte_encode_rq = |d, a| byte_encode(d, a.@poly.map(i64));
-
-byte_encode_tq: I64 -> Tq -> Array U8;
-byte_encode_tq = |d, ah| byte_encode(d, ah.@poly.map(i64));
-
-
-byte_decode: I64 -> Array U8 -> Array I64;
-byte_decode = |d, b| (
-    Array::from_map(256, |i|
-        range(0, d).map(|j|
-            let idx = i * d + j;
-            let byte_idx = idx.shift_right(3);
-            let bit_idx = idx.bit_and(7);
-            if b.@(byte_idx).bit_and(1_U8.shift_left(bit_idx.u8)) == 0_U8 { 0 };
-            1.shift_left(j)
-        ).sum
-    )
-);
-
-//byte_decode_rq: I64 -> Array U8 -> Rq;
-//byte_decode_rq = |d, b| Rq::make $ byte_decode(d, b).map(zq);
-
-byte_decode_tq: I64 -> Array U8 -> Tq;
-byte_decode_tq = |d, b| Tq::make $ byte_decode(d, b).map(zq);
 
 //-------------------------------------------
 // p.22 4.2.2 Sampling Algorithms

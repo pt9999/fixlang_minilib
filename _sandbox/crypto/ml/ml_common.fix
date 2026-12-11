@@ -1,0 +1,153 @@
+// work in progress...
+module Minilib.Crypto.Cipher.Ml.MlCommon;
+
+import Minilib.Math.Ring;
+
+trait m: ModulusProvider {
+    instance: m;
+    value: m -> I64;
+}
+
+type Zm m = unbox struct {
+    v: U32,
+};
+
+namespace Zm {
+    make: [m: ModulusProvider] I64 -> Zm m;
+    make = |v| (
+        let modulus: m = ModulusProvider::instance;
+        let m = modulus.value;
+        Zm {
+            v: (
+                if 0 <= v && v < m { v };
+                let v = v % m;
+                if v < 0 { v + m } else { v }
+            ).u32,
+        }
+    );
+}
+
+impl [m: ModulusProvider] Zm m: ToI64 { i64 = |x| x.@v.i64; }
+impl [m: ModulusProvider] Zm m: ToString { to_string = |x| x.@v.to_string; }
+impl [m: ModulusProvider] Zm m: Eq { eq = |x, y| x.@v == y.@v; }
+impl [m: ModulusProvider] Zm m: Zero { zero = Zm::make(0); }
+impl [m: ModulusProvider] Zm m: One { one = Zm::make(1); }
+impl [m: ModulusProvider] Zm m: Neg { neg = |x| Zm::make(-x.i64); }
+impl [m: ModulusProvider] Zm m: Add { add = |x, y| Zm::make(x.i64 + y.i64); }
+impl [m: ModulusProvider] Zm m: Sub { sub = |x, y| Zm::make(x.i64 - y.i64); }
+impl [m: ModulusProvider] Zm m: Mul { mul = |x, y| Zm::make(x.i64 * y.i64); }
+impl [m: ModulusProvider] Zm m: Div {
+    div = |x, y| (
+        // TODO check m is prime
+        let modulus: m = ModulusProvider::instance;
+        let m = modulus.value;
+        x * y.pow_by_U64((m - 2).u64)
+    );
+}
+
+ensure_size: [a: Zero] I64 -> Array a -> Array a;
+ensure_size = |n, f| (
+    if f.@size > n { f.truncate(n) };
+    loop(
+        f, |f|
+        if f.@size == n { break $ f };
+        continue $ f.push_back(zero)
+    )
+);
+
+map_poly: (a -> a -> a) -> Array a -> Array a -> Array a;
+map_poly = |op, f, g| (
+    if f.@size != g.@size { undefined("size unmatch") };
+    Array::from_map(f.@size, |i| op(f.@(i), g.@(i)))
+);
+
+/*
+trait op: RingOps {
+    type RingType op;
+    instance: op;
+    op_zero: op -> RingType op;
+    op_add: op -> RingType op -> RingType op -> RingType op;
+    op_mul: op -> RingType op -> RingType op -> RingType op;
+}
+
+type R op a = unbox struct {
+    poly: Array a,
+    op: op,
+};
+
+namespace R {
+    make: [op: RingOps, a: Zero] Array a -> R op a;
+    make = |poly| (
+        let op = RingOps::instance;
+        R { poly: poly.ensure_size(_n), op }
+    );
+}
+
+impl [op: RingOps, a: Zero] R op a: Zero {
+    zero = (
+        let op: op = RingOps::instance;
+        op.op_zero
+    );
+}
+impl [op: RingOps, a: Add]  R op a: Add { add = |f, g| Rq::make $ map_poly(add, f.@poly, g.@poly); }
+impl [op: RingOps, a: Sub]  R op a: Sub { sub = |f, g| Rq::make $ map_poly(sub, f.@poly, g.@poly); }
+
+type Tq = unbox struct {
+    poly: Array Zq
+};
+
+namespace Tq {
+    make: Array Zq -> Tq;
+    make = |poly| Tq { poly: poly.ensure_size(_n) };
+
+}
+
+impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
+impl Tq: Add { add = |fh, gh| Tq::make $ map_poly(add, fh.@poly, gh.@poly); }
+impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
+*/
+
+type Vector a = Array a;
+
+type Matrix a = Array (Array a);
+
+namespace Matrix {
+    transpose: Matrix a -> Matrix a;
+    transpose = |a| (
+        let m = a.@size;
+        let n = a.@(0).@size;
+        Array::from_map(n, |j|
+            Array::from_map(m, |i|
+                a.@(i).@(j)
+            )
+        )
+    );
+}
+
+mul_mat_vec: [a:Additive, a:Mul] Matrix a -> Vector a -> Vector a;
+mul_mat_vec = |a, v| (
+    let m = a.@size;
+    let n = a.@(0).@size;
+    if v.@size != n { undefined("size unmatch") };
+    Array::from_map(m, |i|
+        range(0, n).map(|j|
+            a.@(i).@(j) * v.@(j)
+        ).fold(zero, add)
+    )
+);
+
+mul_vec_vec: [a:Additive, a:Mul] Vector a -> Vector a -> a;
+mul_vec_vec = |u, v| (
+    let n = u.@size;
+    if v.@size != n { undefined("size unmatch") };
+    range(0, n).map(|j|
+        u.@(j) * v.@(j)
+    ).fold(zero, add)
+);
+
+add_vec: [a:Add] Vector a -> Vector a -> Vector a;
+add_vec = |u, v| (
+    let n = u.@size;
+    if v.@size != n { undefined("size unmatch") };
+    Array::from_map(n, |i| u.@(i) + v.@(i))
+);

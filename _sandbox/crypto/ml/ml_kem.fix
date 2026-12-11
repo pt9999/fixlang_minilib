@@ -23,6 +23,7 @@
 //
 module Minilib.Crypto.Cipher.Ml.MlKem;
 
+import Minilib.Crypto.Cipher.Ml.MlCommon;
 import Minilib.Crypto.SHA3 hiding { _Private::* };
 import Minilib.Common.Common;
 import Minilib.Math.Ring;
@@ -148,47 +149,18 @@ _zeta: I64 = 17;
 
 // p.5 Zm, where m = q = 3329
 
-type Zq = unbox struct {
-    v: U16,
-};
+type Q3329 = unbox struct {};
 
-namespace Zq {
-    zq: I64 -> Zq;
-    zq = |v| Zq {
-        v: (
-            if 0 <= v && v < _q { v };
-            let v = v % _q;
-            if v < 0 { v + _q } else { v }
-        ).u16
-    };
+impl Q3329: ModulusProvider {
+    instance = Q3329 {};
+    value = |m| _q;
 }
 
-impl Zq: ToI64 { i64 = |x| x.@v.i64; }
-impl Zq: ToString { to_string = |x| x.@v.to_string; }
-impl Zq: Eq { eq = |x, y| x.@v == y.@v; }
-impl Zq: Zero { zero = zq(0); }
-impl Zq: One { one = zq(1); }
-impl Zq: Neg { neg = |x| zq(-x.i64); }
-impl Zq: Add { add = |x, y| zq(x.i64 + y.i64); }
-impl Zq: Sub { sub = |x, y| zq(x.i64 - y.i64); }
-impl Zq: Mul { mul = |x, y| zq(x.i64 * y.i64); }
-impl Zq: Div { div = |x, y| x * y.pow_by_U64((_q - 2).u64); }
+type Zq = Zm Q3329;
 
-ensure_size: [a: Zero] I64 -> Array a -> Array a;
-ensure_size = |n, f| (
-    if f.@size > n { f.truncate(n) };
-    loop(
-        f, |f|
-        if f.@size == n { break $ f };
-        continue $ f.push_back(zero)
-    )
-);
-
-map_poly: (a -> a -> a) -> Array a -> Array a -> Array a;
-map_poly = |op, f, g| (
-    if f.@size != g.@size { undefined("size unmatch") };
-    Array::from_map(f.@size, |i| op(f.@(i), g.@(i)))
-);
+namespace Zq {
+    zq: I64 -> Zq = Zm::make;
+}
 
 type Rq = unbox struct {
     poly: Array Zq
@@ -203,6 +175,7 @@ impl Rq: Zero { zero = Rq::make $ [].ensure_size(_n); }
 impl Rq: Add { add = |f, g| Rq::make $ map_poly(add, f.@poly, g.@poly); }
 impl Rq: Sub { sub = |f, g| Rq::make $ map_poly(sub, f.@poly, g.@poly); }
 
+// Direct sum of 128 quadratic extensions of Zq.
 type Tq = unbox struct {
     poly: Array Zq
 };
@@ -217,44 +190,6 @@ impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
 impl Tq: Add { add = |fh, gh| Tq::make $ map_poly(add, fh.@poly, gh.@poly); }
 impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
 
-transpose_mat: Array (Array a) -> Array (Array a);
-transpose_mat = |a| (
-    let m = a.@size;
-    let n = a.@(0).@size;
-    Array::from_map(n, |j|
-        Array::from_map(m, |i|
-            a.@(i).@(j)
-        )
-    )
-);
-
-mul_mat_vec: [a:Additive, a:Mul] Array (Array a) -> Array a -> Array a;
-mul_mat_vec = |a, v| (
-    let m = a.@size;
-    let n = a.@(0).@size;
-    if v.@size != n { undefined("size unmatch") };
-    Array::from_map(m, |i|
-        range(0, n).map(|j|
-            a.@(i).@(j) * v.@(j)
-        ).fold(zero, add)
-    )
-);
-
-mul_vec_vec: [a:Additive, a:Mul] Array a -> Array a -> a;
-mul_vec_vec = |u, v| (
-    let n = u.@size;
-    if v.@size != n { undefined("size unmatch") };
-    range(0, n).map(|j|
-        u.@(j) * v.@(j)
-    ).fold(zero, add)
-);
-
-add_vec: [a:Add] Array a -> Array a -> Array a;
-add_vec = |u, v| (
-    let n = u.@size;
-    if v.@size != n { undefined("size unmatch") };
-    Array::from_map(n, |i| u.@(i) + v.@(i))
-);
 
  //-------------------------------------------
 // 4.1 Cryptographic Functions
@@ -570,7 +505,7 @@ k_pke_encrypt = |param, ek_pke, m, r| (
     );
     let e2: Rq = sample_poly_cbd(eta2, prf(eta2, r, n.u8));
     let yh: Array Tq = y.map(ntt);
-    let u: Array Rq = mul_mat_vec(ah.transpose_mat, yh).map(nttinv).add_vec(e1);
+    let u: Array Rq = mul_mat_vec(ah.transpose, yh).map(nttinv).add_vec(e1);
     let mu: Rq = decompress_rq(1, byte_decode(1, m));
     let v: Rq = nttinv(mul_vec_vec(th, yh)) + e2 + mu;
     let c1 = u.map(|u_i| byte_encode(du, compress_rq(du, u_i))).flatten;

@@ -1,0 +1,590 @@
+// ML-DSA (Module-Lattice-Based Digital Signature Standard)
+//
+// Implemented from specification of FIPS PUB 204 (August 13, 2024):
+// https://doi.org/10.6028/NIST.FIPS.204
+
+module Minilib.Crypto.Cipher.Ml.MlDsa;
+
+import Minilib.Crypto.SHA3 hiding { _Private::* };
+import Minilib.Common.Common;
+import Minilib.Math.Ring;
+import Minilib.Monad.Random;
+import Minilib.Monad.Error;
+
+//-------------------------------------------
+// 4. Parameter Sets
+
+// _q, _zeta, _d are constants
+
+// modulus
+_q: I64 = 8380417;
+
+// a 512th root of unity in Zq
+_zeta: I64 = 1753;
+
+// # of dropped bits from t
+_d: I64 = 13;
+
+// ML-DSA Parameter Sets
+type MlDsaParam = box struct {
+    tau: I64,       // # of +-1's in polynomical c
+    lambda: I64,    // collision streangth of c_tilde
+    gamma1: I64,    // coefficient range of y
+    gamma2: I64,    // low-order rounding range
+    k: I64,         // dimensions of A
+    l: I64,         // dimensions of A
+    eta: I64,       // private key range
+    beta: I64,      // = tau * eta
+    omega: I64,     // max # of 1's in the hint h
+};
+
+// The parameter sets for ML-DSA-44.
+ml_dsa_44: MlDsaParam = MlDsaParam { tau:39, lambda:128, gamma1:1.shift_left(17), gamma2:(_q - 1)/88,
+                                     k:4, l:4, eta:2, beta:78, omega:80 };
+
+// The parameter sets for ML-DSA-65.
+ml_dsa_65: MlDsaParam = MlDsaParam { tau:49, lambda:192, gamma1:1.shift_left(19), gamma2:(_q - 1)/32,
+                                     k:6, l:5, eta:4, beta:196, omega:55 };
+
+// The parameter sets for ML-DSA-87.
+ml_dsa_65: MlDsaParam = MlDsaParam { tau:60, lambda:256, gamma1:1.shift_left(19), gamma2:(_q - 1)/32,
+                                     k:8, l:7, eta:2, beta:120, omega:75 };
+
+/*
+// 7. The ML-KEM Key-Encapsulation Mechanism
+
+// 7.1 ML-KEM Key Generation
+
+// ML-KEM Key Generation: Generates an encapsulation key and a corresponding decapsulation key.
+//
+// # Parameters
+// - `param`: the ML-KEM parameter sets
+//
+// # Returns
+// - `ek`: an encapsulation key (384 * k + 32 bytes)
+// - `dk`: a decapsulation key (768 * k + 96 bytes)
+//
+ml_kem_keygen: [m: MonadRandom] MlDsaParam -> m (Array U8, Array U8);
+ml_kem_keygen = |param| (
+    let d = *random_bytes(32);
+    let z = *random_bytes(32);
+    pure $ ml_kem_keygen_internal(param, d, z)
+);
+
+// 7.2 ML-KEM Encapsulation
+
+// ML-KEM Encapsulation key check: Checks a candidate encapsulation key.
+//
+// # Parameters
+// - `param`: the ML-KEM parameter sets
+// - `ek`: the candidate encapsulation key
+//
+ml_kem_encaps_check: [m: MonadError] MlDsaParam -> Array U8 -> m ();
+ml_kem_encaps_check = |param, ek| (
+    let MlDsaParam { k, _ } = param;
+    if ek.@size != 384 * k + 32 { error("type check failed") };
+    let th = Array::from_map(k, |i| byte_decode_tq(12, ek.get_sub(384*i, 384*(i+1))));
+    let test = th.map(byte_encode_tq(12)).flatten;
+    if test != ek.get_sub(0, 384 * k) { error("modulus check failed") };
+    pure()
+);
+
+// ML-KEM Encapsulation: Generates a shared secret key and an associated ciphertext, using the encapsulation key.
+//
+// # Parameters
+// - `param`: the ML-KEM parameter sets
+// - `ek`: the checked encapsulation key (384 * k + 32 bytes), which must have been checked beforehand using `ml_kem_encaps_check`.
+//
+// # Returns
+// - `__K`: a shared secret key (32 bytes)
+// - `c`: a ciphertext (32 * (du * k + dv) bytes)
+//
+ml_kem_encaps: [m: MonadRandom] MlDsaParam -> Array U8 -> m (Array U8, Array U8);
+ml_kem_encaps = |param, ek| (
+    let m = *random_bytes(32);
+    pure $ ml_kem_encaps_internal(param, ek, m)
+);
+
+// 7.3 ML-KEM Decapsulation
+
+// ML-KEM Decapsulation input check: Checks a candidate decapsulation key and ciphertext.
+//
+// # Parameters
+// - `dk`: the candidate decapsulation key
+// - `c`: the ciphertext
+//
+ml_kem_decaps_check: [m: MonadError] MlDsaParam -> Array U8 -> Array U8 -> m ();
+ml_kem_decaps_check = |param, dk, c| (
+    let MlDsaParam { k, du, dv, _ } = param;
+    if c.@size != 32 * (du * k + dv) { error("ciphertext type check failed") };
+    if dk.@size != 768 * k + 96 { error("decapsulation key type check failed") };
+    let test = hash_h(dk.get_sub(384 * k, 768 * k + 32));
+    if test != dk.get_sub(768 * k + 32, 768 * k + 64) { error("hash check failed") };
+    pure()
+);
+
+// ML-KEM Decapsulation: Produces a shared secret key from a ciphertext, using the decapsulation key.
+//
+// # Parameters
+// - `param`: the ML-KEM parameter sets
+// - `dk`: the checked decapsulation key (768 * k + 96 bytes)
+// - `c`: the checked ciphertext (32 * (du * k + dv) bytes)
+//
+// # Returns
+// - `__K`: a shared secret key (32 bytes)
+//
+ml_kem_decaps: [m: Monad] MlDsaParam -> Array U8 -> Array U8 -> m (Array U8);
+ml_kem_decaps = |param, dk, c| (
+    pure $ ml_kem_decaps_internal(param, dk, c)
+);
+*/
+
+namespace _Private {
+
+// 2.3 Mathematical Symbols
+
+bitlen: I64 -> I64;
+bitlen = |a| 64 - a.count_leading_zeros;
+
+modulo: I64 -> I64 -> I64;
+modulo = |m, v| (
+    if 0 <= v && v < m { v };
+    let v = v % m;
+    if v < 0 { v + m } else { v }
+);
+
+// modulo+-
+modulo_pm: I64 -> I64 -> I64;
+modulo_pm = |m, v| (
+    let v = v.modulo(m);
+    if v <= m/2 { v } else { v - m }
+);
+
+// p.5 Zm, where m = q = 8380417
+
+type Zq = unbox struct {
+    v: U32,
+};
+
+namespace Zq {
+    zq: I64 -> Zq;
+    zq = |v| Zq {
+        v: (
+            if 0 <= v && v < _q { v };
+            let v = v % _q;
+            if v < 0 { v + _q } else { v }
+        ).u32
+    };
+}
+
+impl Zq: ToI64 { i64 = |x| x.@v.i64; }
+impl Zq: ToString { to_string = |x| x.@v.to_string; }
+impl Zq: Eq { eq = |x, y| x.@v == y.@v; }
+impl Zq: Zero { zero = zq(0); }
+impl Zq: One { one = zq(1); }
+impl Zq: Neg { neg = |x| zq(-x.i64); }
+impl Zq: Add { add = |x, y| zq(x.i64 + y.i64); }
+impl Zq: Sub { sub = |x, y| zq(x.i64 - y.i64); }
+impl Zq: Mul { mul = |x, y| zq(x.i64 * y.i64); }
+impl Zq: Div { div = |x, y| x * y.pow_by_U64((_q - 2).u64); }
+
+ensure_size: [a: Zero] I64 -> Array a -> Array a;
+ensure_size = |n, f| (
+    if f.@size > n { f.truncate(n) };
+    loop(
+        f, |f|
+        if f.@size == n { break $ f };
+        continue $ f.push_back(zero)
+    )
+);
+
+map_poly: (a -> a -> a) -> Array a -> Array a -> Array a;
+map_poly = |op, f, g| (
+    if f.@size != g.@size { undefined("size unmatch") };
+    Array::from_map(f.@size, |i| op(f.@(i), g.@(i)))
+);
+
+type R a = unbox struct {
+    poly: Array a
+};
+
+type Rq = R Zq;
+
+namespace R {
+    make: [a: Zero] Array a -> R a;
+    make = |poly| R { poly: poly.ensure_size(_n) };
+}
+
+impl [a: Zero] R a: Zero { zero = Rq::make $ [].ensure_size(_n); }
+impl [a: Add]  R a: Add { add = |f, g| Rq::make $ map_poly(add, f.@poly, g.@poly); }
+impl [a: Sub]  R a: Sub { sub = |f, g| Rq::make $ map_poly(sub, f.@poly, g.@poly); }
+
+type Tq = unbox struct {
+    poly: Array Zq
+};
+
+namespace Tq {
+    make: Array Zq -> Tq;
+    make = |poly| Tq { poly: poly.ensure_size(_n) };
+
+}
+
+impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
+impl Tq: Add { add = |fh, gh| Tq::make $ map_poly(add, fh.@poly, gh.@poly); }
+impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
+
+transpose_mat: Array (Array a) -> Array (Array a);
+transpose_mat = |a| (
+    let m = a.@size;
+    let n = a.@(0).@size;
+    Array::from_map(n, |j|
+        Array::from_map(m, |i|
+            a.@(i).@(j)
+        )
+    )
+);
+
+mul_mat_vec: [a:Additive, a:Mul] Array (Array a) -> Array a -> Array a;
+mul_mat_vec = |a, v| (
+    let m = a.@size;
+    let n = a.@(0).@size;
+    if v.@size != n { undefined("size unmatch") };
+    Array::from_map(m, |i|
+        range(0, n).map(|j|
+            a.@(i).@(j) * v.@(j)
+        ).fold(zero, add)
+    )
+);
+
+mul_vec_vec: [a:Additive, a:Mul] Array a -> Array a -> a;
+mul_vec_vec = |u, v| (
+    let n = u.@size;
+    if v.@size != n { undefined("size unmatch") };
+    range(0, n).map(|j|
+        u.@(j) * v.@(j)
+    ).fold(zero, add)
+);
+
+add_vec: [a:Add] Array a -> Array a -> Array a;
+add_vec = |u, v| (
+    let n = u.@size;
+    if v.@size != n { undefined("size unmatch") };
+    Array::from_map(n, |i| u.@(i) + v.@(i))
+);
+
+//-------------------------------------------
+// 3.7 Use of Symmetric Cryptography
+
+// Hash functions
+
+hash_h: Array U8 -> I64 -> Array U8;
+hash_h = |s, l| SHA3::shake(256, s, 8*l);
+
+hash_g: Array U8 -> I64 -> Array U8;
+hash_g = |s, l| SHA3::shake(128, s, 8*l);
+
+hash_h_init: XOF;
+hash_h_init = XOF::init(256);
+
+hash_g_init: XOF;
+hash_g_init = XOF::init(128);
+
+type XOF = unbox struct {
+    shake: Shake
+};
+
+namespace XOF {
+    init: I64 -> XOF;
+    init = |shake_len| XOF { shake: Shake::init(shake_len) };
+
+    absorb: Array U8 -> XOF -> XOF;
+    absorb = |message, xof| xof.mod_shake(absorb(message));
+
+    squeeze: I64 -> XOF -> (XOF, Array U8);
+    squeeze = |size, xof| xof.act_shake(|shake| shake.squeeze(size*8).swap).swap;
+}
+
+//-------------------------------------------
+// 7. Auxiliary Functions
+
+//-------------------------------------------
+// 7.1 Conversion Between Data Types
+
+coeff_from_three_bytes: U8 -> U8 -> U8 -> Option I64;
+coeff_from_three_bytes = |b0, b1, b2| (
+    let b2 = b2.i64;
+    let b2 = if b2 > 127 { b2 - 128 } else { b2 };
+    let z = 1.shift_left(16) * b2 + 1.shift_left(8) * b1.i64 + b0.i64;
+    if z < _q { some(z) } else { none() }
+);
+
+coeff_from_half_byte: MlDsaParam -> I64 -> Option I64;
+coeff_from_half_byte = |param, b| (
+    let MlDsaParam { eta, _ } = param;
+    if eta == 2 && b < 15 { some $ 2 - b.modulo(5) };
+    if eta == 4 && b < 9 { some $ 4 - b };
+    none()
+);
+
+simple_bit_pack: R I64 -> I64 -> Array U8;
+simple_bit_pack = |w, b| (
+    let z = BitString::zeros(0);
+
+);
+
+
+compress: I64 -> Zq -> I64;
+compress = |d, x| (
+    let x = x.i64;
+    let dd = 1.shift_left(d);
+    let y = (dd * x + _q/2) / _q;    // round to nearest integer
+    y % dd
+);
+
+compress_rq: I64 -> Rq -> Array I64;
+compress_rq = |d, a| a.@poly.map(compress(d));
+
+
+decompress: I64 -> I64 -> Zq;
+decompress = |d, y| (
+    let dd = 1.shift_left(d);
+    let x = (_q * y + dd/2) / dd;      // round to nearest integer
+    zq(x)
+);
+
+decompress_rq: I64 -> Array I64 -> Rq;
+decompress_rq = |d, arr| Rq::make $ arr.map(decompress(d));
+
+// p.21 Encoding and decoding
+
+// f: integer array in Z_m^256, where m = 2^d if d < 12, and m = q if d = 12.
+byte_encode: I64 -> Array I64 -> Array U8;
+byte_encode = |d, f| (
+    let b = Array::fill(32 * d, 0_U8);
+    range(0, 256).fold(
+        b, |i, b|
+        let a = f.@(i);
+        range(0, d).fold(
+            b, |j, b|
+            if a.bit_and(1.shift_left(j)) == 0 { b };
+            let idx = i * d + j;
+            let byte_idx = idx.shift_right(3);
+            let bit_idx = idx.bit_and(7);
+            b.mod(byte_idx, bit_or(1_U8.shift_left(bit_idx.u8)))
+        )
+    )
+);
+
+//byte_encode_rq: I64 -> Rq -> Array U8;
+//byte_encode_rq = |d, a| byte_encode(d, a.@poly.map(i64));
+
+byte_encode_tq: I64 -> Tq -> Array U8;
+byte_encode_tq = |d, ah| byte_encode(d, ah.@poly.map(i64));
+
+
+byte_decode: I64 -> Array U8 -> Array I64;
+byte_decode = |d, b| (
+    Array::from_map(256, |i|
+        range(0, d).map(|j|
+            let idx = i * d + j;
+            let byte_idx = idx.shift_right(3);
+            let bit_idx = idx.bit_and(7);
+            if b.@(byte_idx).bit_and(1_U8.shift_left(bit_idx.u8)) == 0_U8 { 0 };
+            1.shift_left(j)
+        ).sum
+    )
+);
+
+//byte_decode_rq: I64 -> Array U8 -> Rq;
+//byte_decode_rq = |d, b| Rq::make $ byte_decode(d, b).map(zq);
+
+byte_decode_tq: I64 -> Array U8 -> Tq;
+byte_decode_tq = |d, b| Tq::make $ byte_decode(d, b).map(zq);
+
+//-------------------------------------------
+// p.22 4.2.2 Sampling Algorithms
+
+// Uniform sampling of NTT representations
+sample_ntt: Array U8 -> Tq;
+sample_ntt = |b| (
+    let ctx = XOF::init;
+    let ctx = ctx.absorb(b);
+    let a: Array Zq = Array::fill(256, zero);
+    Tq::make $ loop(
+        (ctx, a, 0), |(ctx, a, j)|
+        if j >= 256 { break $ a };
+        let (ctx, c) = ctx.squeeze(3);
+        let c = c.map(i64);
+        let d1 = c.@(0) + 256 * (c.@(1) % 16);
+        let d2 = (c.@(1) / 16) + 16 * c.@(2);
+        let (a, j) = if d1 < _q {
+            (a.set(j, zq(d1)), j + 1)
+        } else { (a, j) };
+        let (a, j) = if d2 < _q && j < 256 {
+            (a.set(j, zq(d2)), j + 1)
+        } else { (a, j) };
+        continue $ (ctx, a, j)
+    )
+);
+
+sample_poly_cbd: I64 -> Array U8 -> Rq;
+sample_poly_cbd = |eta, b| (
+    let get_bit = |i, b: Array U8| (
+        if b.@(i/8).bit_and(1.shift_left(i%8).u8) != 0_U8 { 1 } else { 0 }
+    );
+    let sum_bits = |begin, end, b| (
+        range(begin, end).map(|i| b.get_bit(i)).sum
+    );
+    Rq::make $ Array::from_map(256, |i|
+        let x = b.sum_bits(2*i*eta, (2*i+1)*eta);
+        let y = b.sum_bits((2*i+1)*eta, (2*i+2)*eta);
+        zq(x-y)
+    )
+);
+
+//-------------------------------------------
+// p.24 4.3 The Number-Theoretic Transform
+
+// see p.6 BitRev7(r)
+bitrev7: Array U8;
+bitrev7 = Array::from_map(128, |r|
+    range(0, 7).fold(
+        0, |i, x|
+        if r.bit_and(1.shift_left(6-i)) == 0 { x };
+        x.bit_or(1.shift_left(i))
+    ).u8
+);
+
+// see p.44 Appendix A — Precomputed Values for the NTT
+zeta_pow_bitrev7: Array Zq;
+zeta_pow_bitrev7 = Array::from_map(128, |i|
+    // _zeta.pow(bitrev7[i])
+    zq(_zeta).pow_by_U64(bitrev7.@(i).u64)
+);
+
+// p.27: Algorithm 9 NTT(𝑓)
+ntt: Rq -> Tq;
+ntt = |f| (
+    let fh = f.@poly;  // f hat
+    let fh = fh.ensure_size(_n);
+    let fh = loop(
+        (fh, 1, 128), |(fh, i, len)|
+        if len < 2 { break $ fh };
+        let (fh, i) = range_step(0, 256, 2*len).fold(
+            (fh, i), |start, (fh, i)|
+            let zeta = zeta_pow_bitrev7.@(i);
+            let i = i + 1;
+            let fh = range(start, start + len).fold(
+                fh, |j, fh|
+                let t = zeta * fh.@(j + len);
+                let fh = fh.set(j + len, fh.@(j) - t);
+                let fh = fh.set(j, fh.@(j) + t);
+                fh
+            );
+            (fh, i)
+        );
+        continue $ (fh, i, len/2)
+    );
+    Tq::make $ fh
+);
+
+// p.27: Algorithm 10 NTT^-1 (𝑓^)
+nttinv: Tq -> Rq;
+nttinv = |fh| (
+    let f = fh.@poly;
+    let f = f.ensure_size(_n);
+    let f = loop(
+        (f, 127, 2), |(f, i, len)|
+        if len > 128 { break $ f };
+        let (f, i) = range_step(0, 256, 2*len).fold(
+            (f, i), |start, (f, i)|
+            let zeta = zeta_pow_bitrev7.@(i);
+            let i = i - 1;
+            let f = range(start, start + len).fold(
+                f, |j, f|
+                let t = f.@(j);
+                let f = f.set(j, t + f.@(j + len));
+                let f = f.set(j + len, zeta * (f.@(j + len) - t));
+                f
+            );
+            (f, i)
+        );
+        continue $ (f, i, len*2)
+    );
+    let f = f.map(mul(zq(3303)));   // multiply every entry by 3303 = 128^-1 mod q
+    Rq::make $ f
+);
+
+//-------------------------------------------
+// p.27 4.3.1 Multiplication in the NTT Domain
+
+multiply_ntts: Tq -> Tq -> Tq;
+multiply_ntts = |fh, gh| (
+    let fh = fh.@poly;
+    let gh = gh.@poly;
+    Tq::make $ range(0, 128).fold(
+        Array::fill(_n, zero), |i, hh|
+        let z = zeta_pow_2bitrev7_plus1.@(i);
+        let (c0, c1) = base_case_multiply(fh.@(2*i), fh.@(2*i+1), gh.@(2*i), gh.@(2*i+1), z);
+        hh.set(2*i, c0).set(2*i+1, c1)
+    )
+);
+
+base_case_multiply: Zq -> Zq -> Zq -> Zq -> Zq -> (Zq, Zq);
+base_case_multiply = |a0, a1, b0, b1, c| (
+    let c0 = a0 * b0 + a1 * b1 * c;
+    let c1 = a0 * b1 + a1 * b0;
+    (c0, c1)
+);
+
+zeta_pow_2bitrev7_plus1: Array Zq;
+zeta_pow_2bitrev7_plus1 = Array::from_map(128, |i|
+    zq(_zeta).pow_by_U64(2_U64 * bitrev7.@(i).u64 + 1_U64)
+);
+
+
+// 6. Internal Functions
+
+// 6.1 ML-DSA Key Generation (Internal)
+
+ml_dsa_keygen_internal: MlDsaParam -> Array U8 -> (Array U8, Array U8);
+ml_dsa_keygen_internal = |param, xi| (
+    let MlDsaParam { k, l, _ } = param;
+    let temp = hash_h(xi.push_back(k.u8).push_back(l.u8), 128);
+    let rho = temp.get_sub(0, 32);
+    let rho_dash = temp.get_sub(32, 32+64);
+    let __K = temp.get_sub(32+64, 128);
+    let ah = expand_a(param, rho);
+    let (s1, s2) = expand_s(param, rho_dash);
+    let t = multiply_ntts(ah, s1.map(ntt)).map(map(nttinv)).add_vec(s2);
+    undefined("not impl")
+);
+
+// 6.2 Internal Encapsulation
+
+ml_kem_encaps_internal: MlDsaParam -> Array U8 -> Array U8 -> (Array U8, Array U8);
+ml_kem_encaps_internal = |param, ek, m| (
+    let (k, r) = hash_g(m.append(hash_h(ek)));
+    let c = k_pke_encrypt(param, ek, m, r);
+    (k, c)
+);
+
+// 6.3 Internal Decapsulation
+
+ml_kem_decaps_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8;
+ml_kem_decaps_internal = |param, dk, c| (
+    let MlDsaParam { k, _ } = param;
+    let dk_pke = dk.get_sub(0, 384 * k);
+    let ek_pke = dk.get_sub(384 * k, 768 * k + 32);
+    let h = dk.get_sub(768 * k + 32, 768 * k + 64);
+    let z = dk.get_sub(768 * k + 64, 768 * k + 96);
+    let m_dash = k_pke_decrypt(param, dk_pke, c);
+    let (k_dash, r_dash) = hash_g(m_dash.append(h));
+    let k_bar = hash_j(z.append(c));
+    let c_dash = k_pke_encrypt(param, ek_pke, m_dash, r_dash);
+    let k_dash = if c != c_dash { k_bar } else { k_dash };
+    k_dash
+);
+
+//-------------------------------------------
+} // namespace _Private

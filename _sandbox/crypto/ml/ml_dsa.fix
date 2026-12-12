@@ -194,8 +194,8 @@ namespace R {
 impl [a: Eq] R a: Eq { eq = |f, g| f.@poly == g.@poly; }
 impl [a: ToString] R a: ToString { to_string = |f| f.@poly.to_string; }
 impl [a: Zero] R a: Zero { zero = R::make $ [].ensure_size(_n); }
-impl [a: Zero, a: Add]  R a: Add { add = |f, g| R::make $ map_poly(add, f.@poly, g.@poly); }
-impl [a: Zero, a: Sub]  R a: Sub { sub = |f, g| R::make $ map_poly(sub, f.@poly, g.@poly); }
+impl [a: Zero, a: Add]  R a: Add { add = |f, g| R::make $ map2(add, f.@poly, g.@poly); }
+impl [a: Zero, a: Sub]  R a: Sub { sub = |f, g| R::make $ map2(sub, f.@poly, g.@poly); }
 
 // Direct product of 256 copies of Zq.
 type Tq = unbox struct {
@@ -209,7 +209,7 @@ namespace Tq {
 }
 
 impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
-impl Tq: Add { add = |fh, gh| Tq::make $ map_poly(add, fh.@poly, gh.@poly); }
+impl Tq: Add { add = |fh, gh| Tq::make $ map2(add, fh.@poly, gh.@poly); }
 
 // not same as ML-KEM.
 //impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
@@ -301,94 +301,134 @@ simple_bit_unpack = |v, b| (
     R::make(w)
 );
 
-/*
-//-------------------------------------------
-// p.22 4.2.2 Sampling Algorithms
-
-// Uniform sampling of NTT representations
-sample_ntt: Array U8 -> Tq;
-sample_ntt = |b| (
-    let ctx = XOF::init;
-    let ctx = ctx.absorb(b);
-    let a: Array Zq = Array::fill(256, zero);
-    Tq::make $ loop(
-        (ctx, a, 0), |(ctx, a, j)|
-        if j >= 256 { break $ a };
-        let (ctx, c) = ctx.squeeze(3);
-        let c = c.map(i64);
-        let d1 = c.@(0) + 256 * (c.@(1) % 16);
-        let d2 = (c.@(1) / 16) + 16 * c.@(2);
-        let (a, j) = if d1 < _q {
-            (a.set(j, zq(d1)), j + 1)
-        } else { (a, j) };
-        let (a, j) = if d2 < _q && j < 256 {
-            (a.set(j, zq(d2)), j + 1)
-        } else { (a, j) };
-        continue $ (ctx, a, j)
-    )
+bit_unpack: Array U8 -> I64 -> I64 -> R I64;
+bit_unpack = |v, a, b| (
+    let c = bitlen(a + b);
+    if v.@size != 32 * c { undefined("invalid size of v") };
+    let z: BitString = v.from_bytes.as_ok;
+    let w = Array::from_map(256, |i|
+        b - z.get_bits(i*c, (i+1)*c).from_bits(c).i64
+    );
+    R::make(w)
 );
 
-sample_poly_cbd: I64 -> Array U8 -> Rq;
-sample_poly_cbd = |eta, b| (
-    let get_bit = |i, b: Array U8| (
-        if b.@(i/8).bit_and(1.shift_left(i%8).u8) != 0_U8 { 1 } else { 0 }
-    );
-    let sum_bits = |begin, end, b| (
-        range(begin, end).map(|i| b.get_bit(i)).sum
-    );
-    Rq::make $ Array::from_map(256, |i|
-        let x = b.sum_bits(2*i*eta, (2*i+1)*eta);
-        let y = b.sum_bits((2*i+1)*eta, (2*i+2)*eta);
-        zq(x-y)
-    )
+// 7.4 High-Order and Low-Order Bits and Hints
+
+power2_round: Zq -> (I64, I64);
+power2_round = |r| (
+    let dd = 1.shift_left(_d);
+    let rp = r.i64.modulo(_q);
+    let r0 = rp.modulo_pm(dd);
+    let r1 = (rp - r0) / dd;
+    (r1, r0)
+);
+
+map_power2_round: Array Zq -> (Array I64, Array I64);
+map_power2_round = |r| (
+    let r1r0 = r.map(power2_round);
+    (r1r0.map(Tuple2::@0), r1r0.map(Tuple2::@1))
+);
+
+decompose: MlDsaParam -> Zq -> (I64, I64);
+decompose = |param, r| (
+    let MlDsaParam { gamma2, _ } = param;
+    let rp = r.i64.modulo(_q);
+    let r0 = rp.modulo_pm(2 * gamma2);
+    if rp - r0 == _q - 1 {
+        (0, r0 - 1)
+    };
+    let r1 = (rp - r0) / (2 * gamma2);
+    (r1, r0)
+);
+
+map_decompose: MlDsaParam -> Array Zq -> (Array I64, Array I64);
+map_decompose = |param, r| (
+    let r1r0 = r.map(decompose(param));
+    (r1r0.map(Tuple2::@0), r1r0.map(Tuple2::@1))
+);
+
+high_bits: MlDsaParam -> Zq -> I64;
+high_bits = |param, r| decompose(param, r).@0;
+
+map_high_bits: MlDsaParam -> Array Zq -> Array I64;
+map_high_bits = |param, r| r.map(high_bits(param));
+
+low_bits: MlDsaParam -> Zq -> I64;
+low_bits = |param, r| decompose(param, r).@1;
+
+map_low_bits: MlDsaParam -> Array Zq -> Array I64;
+map_low_bits = |param, r| r.map(low_bits(param));
+
+make_hint: MlDsaParam -> Zq -> Zq -> Bool;
+make_hint = |param, z, r| (
+    let r1 = high_bits(param, r);
+    let v1 = high_bits(param, r + z);
+    r1 != v1
+);
+
+map_make_hint: MlDsaParam -> Array Zq -> Array Zq -> Array Bool;
+map_make_hint = |param, z, r| (
+    zip_array(z, r).map(make_hint(param).uncurry)
+);
+
+use_hint: MlDsaParam -> Bool -> Zq -> I64;
+use_hint = |param, h, r| (
+    let MlDsaParam { gamma2, _ } = param;
+    let m = (_q - 1) / (2 * gamma2);
+    let (r1, r0) = decompose(param, r);
+    if h && r0 > 0 { (r1 + 1).modulo(m) };
+    if h && r0 <= 0 { (r1 - 1).modulo(m) };
+    r1
+);
+
+map_use_hint: MlDsaParam -> Array Bool -> Array Zq -> Array I64;
+map_use_hint = |param, h, r| (
+    zip_array(h, r).map(use_hint(param).uncurry)
 );
 
 //-------------------------------------------
-// p.24 4.3 The Number-Theoretic Transform
+//  7.5 NTT and NTT^-1
 
-// see p.6 BitRev7(r)
-bitrev7: Array U8;
-bitrev7 = Array::from_map(128, |r|
-    range(0, 7).fold(
+bitrev8: Array U8;
+bitrev8 = Array::from_map(256, |r|
+    range(0, 8).fold(
         0, |i, x|
-        if r.bit_and(1.shift_left(6-i)) == 0 { x };
+        if r.bit_and(1.shift_left(7-i)) == 0 { x };
         x.bit_or(1.shift_left(i))
     ).u8
 );
 
-// see p.44 Appendix A — Precomputed Values for the NTT
-zeta_pow_bitrev7: Array Zq;
-zeta_pow_bitrev7 = Array::from_map(128, |i|
-    // _zeta.pow(bitrev7[i])
-    zq(_zeta).pow_by_U64(bitrev7.@(i).u64)
+zeta_pow_bitrev8: Array Zq;
+zeta_pow_bitrev8 = Array::from_map(256, |i|
+    zq(_zeta).pow_by_U64(bitrev8.@(i).u64)
 );
 
-// p.27: Algorithm 9 NTT(𝑓)
 ntt: Rq -> Tq;
-ntt = |f| (
-    let fh = f.@poly;  // f hat
-    let fh = fh.ensure_size(_n);
-    let fh = loop(
-        (fh, 1, 128), |(fh, i, len)|
-        if len < 2 { break $ fh };
-        let (fh, i) = range_step(0, 256, 2*len).fold(
-            (fh, i), |start, (fh, i)|
-            let zeta = zeta_pow_bitrev7.@(i);
-            let i = i + 1;
-            let fh = range(start, start + len).fold(
-                fh, |j, fh|
-                let t = zeta * fh.@(j + len);
-                let fh = fh.set(j + len, fh.@(j) - t);
-                let fh = fh.set(j, fh.@(j) + t);
-                fh
+ntt = |w| (
+    let wh = w.@poly;  // w hat
+    let wh = wh.ensure_size(_n);
+    let wh = loop(
+        (wh, 0, 128), |(wh, m, len)|
+        if len < 1 { break $ wh };
+        let (wh, m) = range_step(0, 256, 2*len).fold(
+            (wh, m), |start, (wh, m)|
+            let m = m + 1;
+            let zeta = zeta_pow_bitrev8.@(m);
+            let wh = range(start, start + len).fold(
+                wh, |j, wh|
+                let t = zeta * wh.@(j + len);
+                let wh = wh.set(j + len, wh.@(j) - t);
+                let wh = wh.set(j, wh.@(j) + t);
+                wh
             );
-            (fh, i)
+            (wh, m)
         );
-        continue $ (fh, i, len/2)
+        continue $ (wh, m, len/2)
     );
-    Tq::make $ fh
+    Tq::make $ wh
 );
 
+/*
 // p.27: Algorithm 10 NTT^-1 (𝑓^)
 nttinv: Tq -> Rq;
 nttinv = |fh| (

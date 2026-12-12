@@ -5,7 +5,9 @@
 
 module Minilib.Crypto.Cipher.Ml.MlDsa;
 
+import Minilib.Crypto.Cipher.Ml.MlCommon;
 import Minilib.Crypto.SHA3 hiding { _Private::* };
+import Minilib.Encoding.BitString;
 import Minilib.Common.Common;
 import Minilib.Math.Ring;
 import Minilib.Monad.Random;
@@ -13,6 +15,8 @@ import Minilib.Monad.Error;
 
 //-------------------------------------------
 // 4. Parameter Sets
+
+_n: I64 = 256;
 
 // _q, _zeta, _d are constants
 
@@ -47,7 +51,7 @@ ml_dsa_65: MlDsaParam = MlDsaParam { tau:49, lambda:192, gamma1:1.shift_left(19)
                                      k:6, l:5, eta:4, beta:196, omega:55 };
 
 // The parameter sets for ML-DSA-87.
-ml_dsa_65: MlDsaParam = MlDsaParam { tau:60, lambda:256, gamma1:1.shift_left(19), gamma2:(_q - 1)/32,
+ml_dsa_87: MlDsaParam = MlDsaParam { tau:60, lambda:256, gamma1:1.shift_left(19), gamma2:(_q - 1)/32,
                                      k:8, l:7, eta:2, beta:120, omega:75 };
 
 /*
@@ -162,47 +166,17 @@ modulo_pm = |m, v| (
 
 // p.5 Zm, where m = q = 8380417
 
-type Zq = unbox struct {
-    v: U32,
-};
+type Q8380417 = unbox struct {};
 
-namespace Zq {
-    zq: I64 -> Zq;
-    zq = |v| Zq {
-        v: (
-            if 0 <= v && v < _q { v };
-            let v = v % _q;
-            if v < 0 { v + _q } else { v }
-        ).u32
-    };
+impl Q8380417: ModulusProvider {
+    instance = Q8380417 {};
+    value = |m| _q;
+    is_prime = |m| true;
 }
 
-impl Zq: ToI64 { i64 = |x| x.@v.i64; }
-impl Zq: ToString { to_string = |x| x.@v.to_string; }
-impl Zq: Eq { eq = |x, y| x.@v == y.@v; }
-impl Zq: Zero { zero = zq(0); }
-impl Zq: One { one = zq(1); }
-impl Zq: Neg { neg = |x| zq(-x.i64); }
-impl Zq: Add { add = |x, y| zq(x.i64 + y.i64); }
-impl Zq: Sub { sub = |x, y| zq(x.i64 - y.i64); }
-impl Zq: Mul { mul = |x, y| zq(x.i64 * y.i64); }
-impl Zq: Div { div = |x, y| x * y.pow_by_U64((_q - 2).u64); }
+type Zq = Zm Q8380417;
 
-ensure_size: [a: Zero] I64 -> Array a -> Array a;
-ensure_size = |n, f| (
-    if f.@size > n { f.truncate(n) };
-    loop(
-        f, |f|
-        if f.@size == n { break $ f };
-        continue $ f.push_back(zero)
-    )
-);
-
-map_poly: (a -> a -> a) -> Array a -> Array a -> Array a;
-map_poly = |op, f, g| (
-    if f.@size != g.@size { undefined("size unmatch") };
-    Array::from_map(f.@size, |i| op(f.@(i), g.@(i)))
-);
+zq: I64 -> Zq = Zm::make;
 
 // The ring of single-variable polynomials over `a` modulo X^256 + 1
 type R a = unbox struct {
@@ -217,9 +191,11 @@ namespace R {
     make = |poly| R { poly: poly.ensure_size(_n) };
 }
 
-impl [a: Zero] R a: Zero { zero = Rq::make $ [].ensure_size(_n); }
-impl [a: Add]  R a: Add { add = |f, g| Rq::make $ map_poly(add, f.@poly, g.@poly); }
-impl [a: Sub]  R a: Sub { sub = |f, g| Rq::make $ map_poly(sub, f.@poly, g.@poly); }
+impl [a: Eq] R a: Eq { eq = |f, g| f.@poly == g.@poly; }
+impl [a: ToString] R a: ToString { to_string = |f| f.@poly.to_string; }
+impl [a: Zero] R a: Zero { zero = R::make $ [].ensure_size(_n); }
+impl [a: Zero, a: Add]  R a: Add { add = |f, g| R::make $ map_poly(add, f.@poly, g.@poly); }
+impl [a: Zero, a: Sub]  R a: Sub { sub = |f, g| R::make $ map_poly(sub, f.@poly, g.@poly); }
 
 // Direct product of 256 copies of Zq.
 type Tq = unbox struct {
@@ -236,46 +212,7 @@ impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
 impl Tq: Add { add = |fh, gh| Tq::make $ map_poly(add, fh.@poly, gh.@poly); }
 
 // not same as ML-KEM.
-impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
-
-transpose_mat: Array (Array a) -> Array (Array a);
-transpose_mat = |a| (
-    let m = a.@size;
-    let n = a.@(0).@size;
-    Array::from_map(n, |j|
-        Array::from_map(m, |i|
-            a.@(i).@(j)
-        )
-    )
-);
-
-mul_mat_vec: [a:Additive, a:Mul] Array (Array a) -> Array a -> Array a;
-mul_mat_vec = |a, v| (
-    let m = a.@size;
-    let n = a.@(0).@size;
-    if v.@size != n { undefined("size unmatch") };
-    Array::from_map(m, |i|
-        range(0, n).map(|j|
-            a.@(i).@(j) * v.@(j)
-        ).fold(zero, add)
-    )
-);
-
-mul_vec_vec: [a:Additive, a:Mul] Array a -> Array a -> a;
-mul_vec_vec = |u, v| (
-    let n = u.@size;
-    if v.@size != n { undefined("size unmatch") };
-    range(0, n).map(|j|
-        u.@(j) * v.@(j)
-    ).fold(zero, add)
-);
-
-add_vec: [a:Add] Array a -> Array a -> Array a;
-add_vec = |u, v| (
-    let n = u.@size;
-    if v.@size != n { undefined("size unmatch") };
-    Array::from_map(n, |i| u.@(i) + v.@(i))
-);
+//impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
 
 //-------------------------------------------
 // 3.7 Use of Symmetric Cryptography
@@ -337,7 +274,7 @@ simple_bit_pack = |w, b| (
     let z = BitString::zeros(0);
     let z = w.@poly.to_iter.fold(
         z, |wi, z|
-        z.append_bits(to_bits(wi.u64, l))
+        z.append_bits(wi.u64.to_bits(l))
     );
     z.to_bytes
 );
@@ -348,7 +285,7 @@ bit_pack = |w, a, b| (
     let z = BitString::zeros(0);
     let z = w.@poly.to_iter.fold(
         z, |wi, z|
-        z.append_bits(to_bits((b - wi).u64, l))
+        z.append_bits((b - wi).u64.to_bits(l))
     );
     z.to_bytes
 );
@@ -359,11 +296,12 @@ simple_bit_unpack = |v, b| (
     if v.@size != 32 * c { undefined("invalid size of v") };
     let z: BitString = v.from_bytes.as_ok;
     let w = Array::from_map(256, |i|
-        z.get_bits(i*c, (i+1)*c).from_bits(c)
-    )
+        z.get_bits(i*c, (i+1)*c).from_bits(c).i64
+    );
     R::make(w)
 );
 
+/*
 //-------------------------------------------
 // p.22 4.2.2 Sampling Algorithms
 
@@ -548,6 +486,6 @@ ml_kem_decaps_internal = |param, dk, c| (
     let k_dash = if c != c_dash { k_bar } else { k_dash };
     k_dash
 );
-
+*/
 //-------------------------------------------
 } // namespace _Private

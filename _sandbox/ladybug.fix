@@ -1,0 +1,61 @@
+// 時計盤の上のてんとう虫がさいごに踏む数は？
+// https://www.youtube.com/shorts/8sQ8tZ0huzs
+module Main;
+
+import Random;
+
+random_u64s: [?o: Iterator, Item ?o = U64] Random -> ?o;
+random_u64s = |rnd| (
+    Iterator::generate(
+        rnd, |rnd|
+        some $ rnd.generate_U64
+    )
+);
+
+random_bits: [?o: Iterator, Item ?o = Bool] Random -> ?o;
+random_bits = |rnd| (
+    rnd.random_u64s.map(|v|
+        range(0, 64).map(|i| v.bit_and(1_U64.shift_left(i.u64)) != 0_U64)
+    ).flatten
+);
+
+loop_iter_i : [iter : Iterator, Item iter = a] s -> (a -> s -> LoopState s s) -> iter -> (Option iter, s);
+loop_iter_i = |s, body, iter| (
+    match iter.advance {
+        none() => (none(), s),
+        some((iter, a)) => match body(a, s) {
+            break(s) => (some(iter), s),
+            continue(s) => iter.loop_iter_i(s, body),
+        }
+    }
+);
+
+m: I64 = 12;
+
+simulate: [i: Iterator, Item i = Bool] i -> (Option i, I64);
+simulate = |iter| (
+    iter.loop_iter_i(
+        (0, 0), |b, (p, mask)|
+        let mask = mask.bit_or(1.shift_left(p));
+        if mask == 1.shift_left(m) - 1 { break $ (p, mask) };
+        let p = (
+            if b { if p == m - 1 { 0 } else { p + 1 } }
+            else { if p == 0 { m - 1 } else { p - 1 } }
+        );
+        continue $ (p, mask)
+    ).map(Tuple2::@0)
+);
+
+main: IO ();
+main = (
+    let rnd = Random::init_by_seed(12345_U64);
+    let bits = rnd.random_bits;
+    let (bits, c) = range(0, 100000).fold(
+        (bits, Array::fill(m, 0)), |i, (bits, c)|
+        let (bits, ans) = simulate(bits);
+        let c = c.mod(ans, add(1));
+        (bits.as_some, c)
+    );
+    range(1, m).map(|i| "{}: {}".format((i, c.@(i)))).join("\n").println
+);
+

@@ -52,6 +52,38 @@ test_rq = (
     pure()
 );
 
+test_modulo: TestCase;
+test_modulo = (
+    make_table_test("test_modulo",
+        [
+            (-151, 100, 49),
+            (-150, 100, 50),
+            (-149, 100, 51),
+            (149, 100, 49),
+            (150, 100, 50),
+            (151, 100, 51),
+        ],
+        |(v, m, expected)|
+        assert_equal("eq", expected, v.modulo(m))
+    )
+);
+
+test_modulo_pm: TestCase;
+test_modulo_pm = (
+    make_table_test("test_modulo_pm",
+        [
+            (-151, 100, 49),
+            (-150, 100, 50),
+            (-149, 100, -49),
+            (149, 100, 49),
+            (150, 100, 50),
+            (151, 100, -49),
+        ],
+        |(v, m, expected)|
+        assert_equal("eq", expected, v.modulo_pm(m))
+    )
+);
+
 test_bitlen: TestCase;
 test_bitlen = (
     make_table_test("test_bitlen",
@@ -157,9 +189,74 @@ test_power2_round = (
         |r|
         let r = zq(r);
         let (r1, r0) = power2_round(r);
-        emprintln("r1, r0="+(r1, r0).to_string);;
-        let actual = zq(r1 * 1.shift_left(_d) + r0);
+        let dd = 1.shift_left(_d);
+        assert_true("r0", -dd/2 <= r0 && r0 <= dd);;
+        let actual = zq(r1 * dd + r0);
         assert_equal("eq", r, actual)
+    )
+);
+
+test_decompose_high_low_bits: TestCase;
+test_decompose_high_low_bits = (
+    make_table_test("test_decompose_high_low_bits",
+        // ml_dsa_44.@gamma2 == 95232
+        // ml_dsa_65.@gamma2 == 261888
+        // ml_dsa_87.@gamma2 == 261888
+        [
+            (1000, 0),
+            (1000,0x001fff),
+            (1000,0x002000),
+            (1000,0x002345),
+            (1000,0x123456),
+            (1000,0x7fe000),   // _q - 1
+        ],
+        |(gamma2, r)|
+        let param = ml_dsa_44.set_gamma2(gamma2);
+        let r = zq(r);
+        let (r1, r0) = decompose(param, r);
+        assert_true("r0", -gamma2 <= r0 && r0 <= gamma2);;
+        let actual = zq(r1 * (2 * gamma2) + r0);
+        assert_equal("eq", r, actual);;
+        assert_equal("high_bits", r1, high_bits(param, r));;
+        assert_equal("low_bits", r0, low_bits(param, r));;
+        pure()
+    )
+);
+
+test_make_hint: TestCase;
+test_make_hint = (
+    make_table_test("test_make_hint",
+        [
+            (500, 500, 999, true),      // high_bits(500) = 0, high_bits(500 + 999) = 1
+            (500, 501, 999, false),     // high_bits(501) = 1, high_bits(501 + 999) = 1
+            (500, 1499, 1, false),      // high_bits(1499) = 1, high_bits(1499 + 1) = 1
+            (500, 1500, 1, true),       // high_bits(1500) = 1, high_bits(1500 + 1) = 2
+            (500, 1501, 1, false),      // high_bits(1501) = 2, high_bits(1501 + 1) = 2
+        ],
+        |(gamma2, r, z, expected)|
+        let param = ml_dsa_44.set_gamma2(gamma2);
+        let actual = make_hint(param, zq(z), zq(r));
+        assert_equal("eq", expected, actual)
+    )
+);
+
+test_use_hint: TestCase;
+test_use_hint = (
+    make_table_test("test_use_hint",
+        [
+            (32, false, 96, 1),      // decompose(96) = (1, 32)
+            (32, true,  96, 2),      // decompose(96) = (1, 32)
+            (32, false, 33, 1),      // decompose(33) = (1, -31)
+            (32, true,  33, 0),      // decompose(33) = (1, -31)
+            (32, false, _q - 32, 0),       // decompose(_q-32) = (0, -31)
+            (32, true, _q - 32, 130943),   // decompose(_q-32) = (0, -31)
+            (32, false, _q - 33, 130943),  // decompose(_q-33) = (130943, 32)
+            (32, true, _q - 33, 0),        // decompose(_q-33) = (130943, 32)
+        ],
+        |(gamma2, h, r, expected)|
+        let param = ml_dsa_44.set_gamma2(gamma2);
+        let actual = use_hint(param, h, zq(r));
+        assert_equal("eq", expected, actual)
     )
 );
 
@@ -169,10 +266,15 @@ main: IO () = (
         test_r,
         test_rq,
         test_bitlen,
+        test_modulo,
+        test_modulo_pm,
         test_coeff_from_three_bytes,
         test_coeff_from_half_byte,
         test_simple_bit_pack_unpack,
         test_bit_pack_unpack,
         test_power2_round,
+        test_decompose_high_low_bits,
+        test_make_hint,
+        test_use_hint,
     ].run_test_driver
 );

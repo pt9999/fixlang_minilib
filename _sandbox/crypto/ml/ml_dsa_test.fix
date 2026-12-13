@@ -4,11 +4,13 @@ import Random;
 import Minilib.Crypto.Cipher.Ml.MlDsa;
 import Minilib.Crypto.Cipher.Ml.MlCommon;
 import Minilib.Common.Common;
+import Minilib.Common.RandomEx;
 import Minilib.Math.Modular;
 import Minilib.Math.Polynomial;
 import Minilib.Math.Ring;
 import Minilib.Monad.Random;
 import Minilib.Monad.State;
+import Minilib.Monad.IO;
 import Minilib.Text.Hex;
 import Minilib.Testing.UnitTest;
 import Minilib.Trait.Traversable;
@@ -50,10 +52,127 @@ test_rq = (
     pure()
 );
 
+test_bitlen: TestCase;
+test_bitlen = (
+    make_table_test("test_bitlen",
+        [
+            (1, 1),
+            (2, 2),
+            (3, 2),
+            (4, 3),
+            (I64::maximum, 63),
+        ],
+        |(a, expected)|
+        assert_equal("eq", expected, bitlen(a))
+    )
+);
+
+test_coeff_from_three_bytes: TestCase;
+test_coeff_from_three_bytes = (
+    make_table_test("test_coeff_from_three_bytes",
+        [
+            (0x00, 0x00, 0x00, some $ 0x000000),
+            (0x12, 0x34, 0x05, some $ 0x053412),
+            (0x00, 0xe0, 0x7f, some $ 0x7fe000),    // _q - 1
+            (0x01, 0xe0, 0x7f, none()),             // _q
+            (0x00, 0xe0, 0xff, some $ 0x7fe000),    // 7th bit of b2 will be cleared
+            (0xff, 0xff, 0xff, none()),    // 7th bit of b2 will be cleared
+        ],
+        |(b0, b1, b2, expected)|
+        let actual = coeff_from_three_bytes(b0.u8, b1.u8, b2.u8);
+        assert_equal("eq", expected, actual)
+    )
+);
+
+test_coeff_from_half_byte: TestCase;
+test_coeff_from_half_byte = (
+    make_table_test("test_coeff_from_half_byte",
+        [
+            (2, 0, some(2)),
+            (2, 4, some(-2)),
+            (2, 6, some(1)),
+            (2, 12, some(0)),
+            (2, 15, none()),
+            (4, 0, some(4)),
+            (4, 8, some(-4)),
+            (4, 9, none()),
+            (4, 15, none()),
+        ],
+        |(eta, b, expected)|
+        let param = ml_dsa_44.set_eta(eta);
+        let actual = coeff_from_half_byte(param, b);
+        assert_equal("eq", expected, actual)
+    )
+);
+
+test_simple_bit_pack_unpack: TestCase;
+test_simple_bit_pack_unpack = (
+    make_table_test("test_simple_bit_pack_unpack",
+        [
+            1,
+            10,
+            100,
+            1000,
+            10000,
+        ],
+        |b|
+        let rnd = Random::init_by_seed((12345 + b).u64);
+        let (rnd, w) = rnd.generate_array(256, generate_I64_range(0, b+1));
+        let w = R::make $ w;
+        let v = simple_bit_pack(w, b);
+        let actual = simple_bit_unpack(v, b);
+        assert_equal("eq", w, actual)
+    )
+);
+
+test_bit_pack_unpack: TestCase;
+test_bit_pack_unpack = (
+    make_table_test("test_bit_pack_unpack",
+        [
+            (1, 1),
+            (33, 44),
+            (12345, 54321),
+        ],
+        |(a, b)|
+        let rnd = Random::init_by_seed((12345 + a * b).u64);
+        let (rnd, w) = rnd.generate_array(256, generate_I64_range(-a, b+1));
+        let w = R::make $ w;
+        let v = bit_pack(w, a, b);
+        let actual = bit_unpack(v, a, b);
+        assert_equal("eq", w, actual)
+    )
+);
+
+test_power2_round: TestCase;
+test_power2_round = (
+    make_table_test("test_power2_round",
+        [
+            0,
+            0x001fff,
+            0x002000,
+            0x002345,
+            0x123456,
+            0x7fe000,   // _q - 1
+        ],
+        |r|
+        let r = zq(r);
+        let (r1, r0) = power2_round(r);
+        emprintln("r1, r0="+(r1, r0).to_string);;
+        let actual = zq(r1 * 1.shift_left(_d) + r0);
+        assert_equal("eq", r, actual)
+    )
+);
+
 main: IO () = (
     [
         test_zq,
         test_r,
         test_rq,
+        test_bitlen,
+        test_coeff_from_three_bytes,
+        test_coeff_from_half_byte,
+        test_simple_bit_pack_unpack,
+        test_bit_pack_unpack,
+        test_power2_round,
     ].run_test_driver
 );

@@ -143,7 +143,7 @@ namespace _Private {
 
 // 2.3 Mathematical Symbols
 
-_n: I64 = 256;
+//_n: I64 = 256;
 _q: I64 = 3329;
 _zeta: I64 = 17;
 
@@ -163,18 +163,7 @@ namespace Zq {
     zq: I64 -> Zq = Zm::make;
 }
 
-type Rq = unbox struct {
-    poly: Array Zq
-};
-
-namespace Rq {
-    make: Array Zq -> Rq;
-    make = |poly| Rq { poly: poly.ensure_size(_n) };
-}
-
-impl Rq: Zero { zero = Rq::make $ [].ensure_size(_n); }
-impl Rq: Add { add = |f, g| Rq::make $ map2(add, f.@poly, g.@poly); }
-impl Rq: Sub { sub = |f, g| Rq::make $ map2(sub, f.@poly, g.@poly); }
+type Rq = R Zq;
 
 // Direct sum of 128 quadratic extensions of Zq.
 type Tq = unbox struct {
@@ -187,7 +176,7 @@ namespace Tq {
 
 }
 
-impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
+impl Tq: Zero { zero = Tq::make $ []; }
 impl Tq: Add { add = |fh, gh| Tq::make $ map2(add, fh.@poly, gh.@poly); }
 impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
 
@@ -213,23 +202,6 @@ hash_g = |c| (
     let gc = SHA3::digest(512, c);
     (gc.get_sub(0, 32), gc.get_sub(32, 64))
 );
-
-// eXtendable-Output Function (XOF)
-
-type XOF = unbox struct {
-    shake: Shake
-};
-
-namespace XOF {
-    init: XOF;
-    init = XOF { shake: Shake::init(128) };
-
-    absorb: Array U8 -> XOF -> XOF;
-    absorb = |message, xof| xof.mod_shake(absorb(message));
-
-    squeeze: I64 -> XOF -> (XOF, Array U8);
-    squeeze = |size, xof| xof.act_shake(|shake| shake.squeeze(size*8).swap).swap;
-}
 
 //-------------------------------------------
 // 4.2 General Algorithms
@@ -259,7 +231,7 @@ decompress = |d, y| (
 );
 
 decompress_rq: I64 -> Array I64 -> Rq;
-decompress_rq = |d, arr| Rq::make $ arr.map(decompress(d));
+decompress_rq = |d, arr| R::make $ arr.map(decompress(d));
 
 // p.21 Encoding and decoding
 
@@ -302,7 +274,7 @@ byte_decode = |d, b| (
 );
 
 //byte_decode_rq: I64 -> Array U8 -> Rq;
-//byte_decode_rq = |d, b| Rq::make $ byte_decode(d, b).map(zq);
+//byte_decode_rq = |d, b| R::make $ byte_decode(d, b).map(zq);
 
 byte_decode_tq: I64 -> Array U8 -> Tq;
 byte_decode_tq = |d, b| Tq::make $ byte_decode(d, b).map(zq);
@@ -313,7 +285,7 @@ byte_decode_tq = |d, b| Tq::make $ byte_decode(d, b).map(zq);
 // Uniform sampling of NTT representations
 sample_ntt: Array U8 -> Tq;
 sample_ntt = |b| (
-    let ctx = XOF::init;
+    let ctx = XOF::init(128);
     let ctx = ctx.absorb(b);
     let a: Array Zq = Array::fill(256, zero);
     Tq::make $ loop(
@@ -341,7 +313,7 @@ sample_poly_cbd = |eta, b| (
     let sum_bits = |begin, end, b| (
         range(begin, end).map(|i| b.get_bit(i)).sum
     );
-    Rq::make $ Array::from_map(256, |i|
+    R::make $ Array::from_map(256, |i|
         let x = b.sum_bits(2*i*eta, (2*i+1)*eta);
         let y = b.sum_bits((2*i+1)*eta, (2*i+2)*eta);
         zq(x-y)
@@ -418,7 +390,7 @@ nttinv = |fh| (
         continue $ (f, i, len*2)
     );
     let f = f.map(mul(zq(3303)));   // multiply every entry by 3303 = 128^-1 mod q
-    Rq::make $ f
+    R::make $ f
 );
 
 //-------------------------------------------

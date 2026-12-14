@@ -1,9 +1,47 @@
-// work in progress...
 module Minilib.Crypto.Cipher.Ml.MlCommon;
 
+import Minilib.Crypto.SHA3 hiding { _Private::* };
 import Minilib.Common.Common;
 import Minilib.Math.Ring;
 
+// --------------------------------------------
+
+// eXtendable-Output Function (XOF)
+type XOF = unbox struct {
+    shake: Shake
+};
+
+namespace XOF {
+    // Initializes an eXtendable-Output Function (XOF).
+    //
+    // # Parameters
+    // - `shake_len`: the shake length. It must be either 128 or 256.
+    init: I64 -> XOF;
+    init = |shake_len| XOF { shake: Shake::init(shake_len) };
+
+    // Absorbs a message into the XOF.
+    //
+    // # Parameters
+    // - `message`: a message
+    // - `xof`: an XOF
+    absorb: Array U8 -> XOF -> XOF;
+    absorb = |message, xof| xof.mod_shake(absorb(message));
+
+    // Squeezes a hashed output of the specified length from the XOF.
+    //
+    // Once any hashed output is squeezed, the XOF cannot absorb any additional message.
+    //
+    // # Parameters
+    // - `byte_count`: the byte count of the hashed output.
+    // - `xof`: an XOF
+    squeeze: I64 -> XOF -> (XOF, Array U8);
+    squeeze = |byte_count, xof| xof.act_shake(|shake| shake.squeeze(byte_count*8).swap).swap;
+}
+
+// --------------------------------------------
+// The ring of integers modulo `m`, whose set of elements is `{0, 1, 2, ..., m-1}`.
+
+// The module privider.
 // Almost same as `CPLib.ZP::PrimeProvider`.
 trait m: ModulusProvider {
     instance: m;
@@ -11,12 +49,17 @@ trait m: ModulusProvider {
     is_prime: m -> Bool;
 }
 
+// The ring of integers modulo `m`, whose set of elements is `{0, 1, 2, ..., m-1}`.
 // Almost same as `CPLib.ZP::ZP`.
 type Zm m = unbox struct {
     v: U32,
 };
 
 namespace Zm {
+    // Creates an instance of `Zm m` from the specified integer.
+    //
+    // # Parameters
+    // - `v`: an integer
     make: [m: ModulusProvider] I64 -> Zm m;
     make = |v| (
         let modulus: m = ModulusProvider::instance;
@@ -43,12 +86,16 @@ impl [m: ModulusProvider] Zm m: Mul { mul = |x, y| Zm::make(x.i64 * y.i64); }
 impl [m: ModulusProvider] Zm m: Div {
     div = |x, y| (
         let modulus: m = ModulusProvider::instance;
-        if !modulus.is_prime { undefined("not a prime") };
+        if !modulus.is_prime { undefined("The modulus is not a prime") };
         let m = modulus.value;
         x * y.pow_by_U64((m - 2).u64)
     );
 }
 
+//----------------------------------------------------------
+// Array operations
+
+// Ensures the size of the array is the specified length.
 ensure_size: [a: Zero] I64 -> Array a -> Array a;
 ensure_size = |n, f| (
     if f.@size > n { f.truncate(n) };
@@ -59,61 +106,42 @@ ensure_size = |n, f| (
     )
 );
 
+// Zips two arrays into one.
 zip_array: Array a -> Array b -> Array (a, b);
 zip_array = |a, b| (
     a.to_iter.zip(b.to_iter).to_array
 );
 
+// Maps a function to two arrays.
 map2: (a -> b -> c) -> Array a -> Array b -> Array c;
 map2 = |op, f, g| (
     zip_array(f, g).map(op.uncurry)
 );
 
-/*
-trait op: RingOps {
-    type RingType op;
-    instance: op;
-    op_zero: op -> RingType op;
-    op_add: op -> RingType op -> RingType op -> RingType op;
-    op_mul: op -> RingType op -> RingType op -> RingType op;
-}
+//----------------------------------------------------------
+// The ring of single-variable polynomials modulo X^256 + 1
 
-type R op a = unbox struct {
-    poly: Array a,
-    op: op,
+// Constants
+_n: I64 = 256;
+
+// The ring of single-variable polynomials over `a` modulo X^256 + 1
+type R a = unbox struct {
+    poly: Array a
 };
 
 namespace R {
-    make: [op: RingOps, a: Zero] Array a -> R op a;
-    make = |poly| (
-        let op = RingOps::instance;
-        R { poly: poly.ensure_size(_n), op }
-    );
+    make: [a: Zero] Array a -> R a;
+    make = |poly| R { poly: poly.ensure_size(_n) };
 }
 
-impl [op: RingOps, a: Zero] R op a: Zero {
-    zero = (
-        let op: op = RingOps::instance;
-        op.op_zero
-    );
-}
-impl [op: RingOps, a: Add]  R op a: Add { add = |f, g| Rq::make $ map2(add, f.@poly, g.@poly); }
-impl [op: RingOps, a: Sub]  R op a: Sub { sub = |f, g| Rq::make $ map2(sub, f.@poly, g.@poly); }
+impl [a: Eq] R a: Eq { eq = |f, g| f.@poly == g.@poly; }
+impl [a: ToString] R a: ToString { to_string = |f| f.@poly.to_string; }
+impl [a: Zero] R a: Zero { zero = R::make $ []; }
+impl [a: Zero, a: Add]  R a: Add { add = |f, g| R::make $ map2(add, f.@poly, g.@poly); }
+impl [a: Zero, a: Sub]  R a: Sub { sub = |f, g| R::make $ map2(sub, f.@poly, g.@poly); }
 
-type Tq = unbox struct {
-    poly: Array Zq
-};
-
-namespace Tq {
-    make: Array Zq -> Tq;
-    make = |poly| Tq { poly: poly.ensure_size(_n) };
-
-}
-
-impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
-impl Tq: Add { add = |fh, gh| Tq::make $ map2(add, fh.@poly, gh.@poly); }
-impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
-*/
+//----------------------------------------
+// Vectors and Matrices
 
 type Vector a = Array a;
 

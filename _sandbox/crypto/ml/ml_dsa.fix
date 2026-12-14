@@ -16,8 +16,6 @@ import Minilib.Monad.Error;
 //-------------------------------------------
 // 4. Parameter Sets
 
-_n: I64 = 256;
-
 // _q, _zeta, _d are constants
 
 // modulus
@@ -181,24 +179,8 @@ type Zq = Zm Q8380417;
 
 zq: I64 -> Zq = Zm::make;
 
-// The ring of single-variable polynomials over `a` modulo X^256 + 1
-type R a = unbox struct {
-    poly: Array a
-};
-
 // The ring of single-variable polynomials over Zq modulo X^256 + 1
 type Rq = R Zq;
-
-namespace R {
-    make: [a: Zero] Array a -> R a;
-    make = |poly| R { poly: poly.ensure_size(_n) };
-}
-
-impl [a: Eq] R a: Eq { eq = |f, g| f.@poly == g.@poly; }
-impl [a: ToString] R a: ToString { to_string = |f| f.@poly.to_string; }
-impl [a: Zero] R a: Zero { zero = R::make $ [].ensure_size(_n); }
-impl [a: Zero, a: Add]  R a: Add { add = |f, g| R::make $ map2(add, f.@poly, g.@poly); }
-impl [a: Zero, a: Sub]  R a: Sub { sub = |f, g| R::make $ map2(sub, f.@poly, g.@poly); }
 
 // Direct product of 256 copies of Zq.
 type Tq = unbox struct {
@@ -208,14 +190,13 @@ type Tq = unbox struct {
 namespace Tq {
     make: Array Zq -> Tq;
     make = |poly| Tq { poly: poly.ensure_size(_n) };
-
 }
 
 impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
 impl Tq: Add { add = |fh, gh| Tq::make $ map2(add, fh.@poly, gh.@poly); }
 
 // not same as ML-KEM.
-//impl Tq: Mul { mul = |fh, gh| multiply_ntts(fh, gh); }
+impl Tq: Mul { mul = |fh, gh| multiply_ntt(fh, gh); }
 
 //-------------------------------------------
 // 3.7 Use of Symmetric Cryptography
@@ -234,20 +215,6 @@ hash_h_init = XOF::init(256);
 hash_g_init: XOF;
 hash_g_init = XOF::init(128);
 
-type XOF = unbox struct {
-    shake: Shake
-};
-
-namespace XOF {
-    init: I64 -> XOF;
-    init = |shake_len| XOF { shake: Shake::init(shake_len) };
-
-    absorb: Array U8 -> XOF -> XOF;
-    absorb = |message, xof| xof.mod_shake(absorb(message));
-
-    squeeze: I64 -> XOF -> (XOF, Array U8);
-    squeeze = |size, xof| xof.act_shake(|shake| shake.squeeze(size*8).swap).swap;
-}
 
 //-------------------------------------------
 // 7. Auxiliary Functions

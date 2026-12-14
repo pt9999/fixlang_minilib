@@ -165,8 +165,16 @@ modulo_pm = |m, v| (
     if v <= m/2 { v } else { v - m }
 );
 
-// p.5 Zm, where m = q = 8380417
+// p.5 Zm
 
+type Q2 = unbox struct {};
+impl Q2: ModulusProvider {
+    instance = Q2 {};
+    value = |m| 2;
+    is_prime = |m| true;
+}
+
+// q = 8380417
 type Q8380417 = unbox struct {};
 
 impl Q8380417: ModulusProvider {
@@ -175,9 +183,17 @@ impl Q8380417: ModulusProvider {
     is_prime = |m| true;
 }
 
+type Z2 = Zm Q2;
+
 type Zq = Zm Q8380417;
 
 zq: I64 -> Zq = Zm::make;
+
+// The ring of single-variable polynomials over Z modulo X^256 + 1
+type RI = R I64;
+
+// The ring of single-variable polynomials over Z2 modulo X^256 + 1
+type R2 = R Z2;
 
 // The ring of single-variable polynomials over Zq modulo X^256 + 1
 type Rq = R Zq;
@@ -215,6 +231,53 @@ hash_h_init = XOF::init(256);
 hash_g_init: XOF;
 hash_g_init = XOF::init(128);
 
+//-------------------------------------------
+// 6. Internal Functions
+
+/*
+// 6.1 ML-DSA Key Generation (Internal)
+ml_dsa_keygen_internal: MlDsaParam -> Array U8 -> (Array U8, Array U8);
+ml_dsa_keygen_internal = |param, xi| (
+    let MlDsaParam { k, l, _ } = param;
+    let temp = hash_h(xi.push_back(k.u8).push_back(l.u8), 128);
+    let rho = temp.get_sub(0, 32);
+    let rho_dash = temp.get_sub(32, 32+64);
+    let __K = temp.get_sub(32+64, 128);
+    let ah = expand_a(param, rho);
+    let (s1, s2) = expand_s(param, rho_dash);
+    let t = mul_mat_vec(ah, s1.map(ntt)).map(nttinv).add_vec(s2);
+    let (t1, t0) = map_power2_round(t);
+
+    undefined("not impl")
+);
+
+
+// 6.2 Internal Encapsulation
+
+ml_kem_encaps_internal: MlDsaParam -> Array U8 -> Array U8 -> (Array U8, Array U8);
+ml_kem_encaps_internal = |param, ek, m| (
+    let (k, r) = hash_g(m.append(hash_h(ek)));
+    let c = k_pke_encrypt(param, ek, m, r);
+    (k, c)
+);
+
+// 6.3 Internal Decapsulation
+
+ml_kem_decaps_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8;
+ml_kem_decaps_internal = |param, dk, c| (
+    let MlDsaParam { k, _ } = param;
+    let dk_pke = dk.get_sub(0, 384 * k);
+    let ek_pke = dk.get_sub(384 * k, 768 * k + 32);
+    let h = dk.get_sub(768 * k + 32, 768 * k + 64);
+    let z = dk.get_sub(768 * k + 64, 768 * k + 96);
+    let m_dash = k_pke_decrypt(param, dk_pke, c);
+    let (k_dash, r_dash) = hash_g(m_dash.append(h));
+    let k_bar = hash_j(z.append(c));
+    let c_dash = k_pke_encrypt(param, ek_pke, m_dash, r_dash);
+    let k_dash = if c != c_dash { k_bar } else { k_dash };
+    k_dash
+);
+*/
 
 //-------------------------------------------
 // 7. Auxiliary Functions
@@ -238,29 +301,31 @@ coeff_from_half_byte = |param, b| (
     none()
 );
 
-simple_bit_pack: R I64 -> I64 -> Array U8;
+simple_bit_pack: RI -> I64 -> Array U8;
 simple_bit_pack = |w, b| (
     let l = bitlen(b);
     let z = BitString::zeros(0);
     let z = w.@poly.to_iter.fold(
         z, |wi, z|
+        if !(0 <= wi && wi <= b) { undefined("invalid wi") };
         z.append_bits(wi.u64.to_bits(l))
     );
     z.to_bytes
 );
 
-bit_pack: R I64 -> I64 -> I64 -> Array U8;
+bit_pack: RI -> I64 -> I64 -> Array U8;
 bit_pack = |w, a, b| (
     let l = bitlen(a + b);
     let z = BitString::zeros(0);
     let z = w.@poly.to_iter.fold(
         z, |wi, z|
+        if !(-a <= wi && wi <= b) { undefined("invalid wi") };
         z.append_bits((b - wi).u64.to_bits(l))
     );
     z.to_bytes
 );
 
-simple_bit_unpack: Array U8 -> I64 -> R I64;
+simple_bit_unpack: Array U8 -> I64 -> RI;
 simple_bit_unpack = |v, b| (
     let c = bitlen(b);
     if v.@size != 32 * c { undefined("invalid size of v") };
@@ -271,7 +336,7 @@ simple_bit_unpack = |v, b| (
     R::make(w)
 );
 
-bit_unpack: Array U8 -> I64 -> I64 -> R I64;
+bit_unpack: Array U8 -> I64 -> I64 -> RI;
 bit_unpack = |v, a, b| (
     let c = bitlen(a + b);
     if v.@size != 32 * c { undefined("invalid size of v") };
@@ -280,6 +345,162 @@ bit_unpack = |v, a, b| (
         b - z.get_bits(i*c, (i+1)*c).from_bits(c).i64
     );
     R::make(w)
+);
+
+hint_bit_pack: MlDsaParam -> Vector R2 -> Array U8;
+hint_bit_pack = |param, h| (
+    let MlDsaParam { omega, k, _ } = param;
+    if h.@size != k { undefined("invalid h") };
+    // polynomicals h.@(0), h.@(1), ..., h.@(k-1) have collectively
+    // at most omega nonzero coefficients.
+    let y = Array::fill(omega + k, 0_U8);
+    let index = 0;
+    let (y, index) = range(0, k).fold(
+        (y, index), |i, (y, index)|
+        let (y, index) = range(0, 256).fold(
+            (y, index), |j, (y, index)|
+            if h.@(i).@poly.@(j) != zero {
+                // come here at most omega times
+                (y.set(index, j.u8), index+1)
+            } else (y, index)
+        );
+        let y = y.set(omega + i, index.u8);
+        (y, index)
+    );
+    y
+);
+
+hint_bit_unpack: MlDsaParam -> Array U8 -> Result ErrMsg (Vector R2);
+hint_bit_unpack = |param, y| (
+    let MlDsaParam { omega, k, _ } = param;
+    if y.@size != omega + k { undefined("invalid y") };
+    let h: Vector R2 = Array::fill(k, zero);
+    let index = 0;
+    let (h, index) = *range(0, k).fold_m(
+        (h, index), |i, (h, index)|
+        let end_index = y.@(omega + i).i64;
+        if end_index < index || end_index > omega { err("end_index out of range") };
+        let first = index;
+        loop_m(
+            (h, index), |(h, index)|
+            if index >= end_index { break_m $ (h, index) };
+            if index > first && y.@(index - 1) >= y.@(index) { err("not increasing index") };
+            let pos = y.@(index).i64;
+            let h = h[i][pos].iset(one);
+            let index = index + 1;
+            continue_m $ (h, index)
+        )
+    );
+    range(index, omega).fold_m(
+        (), |i, _|
+        if y.@(i) != 0_U8 { err("not zero-ed after last index") };
+        pure()
+    );;
+    ok(h)
+);
+
+// 7.2 Encodings of ML-DSA Keys and Signatures
+
+pk_encode: MlDsaParam -> Array U8 -> Vector RI -> Array U8;
+pk_encode = |param, rho, t1| (
+    let MlDsaParam { k, _ } = param;
+    if rho.@size != 32 { undefined("invalid rho") };
+    if t1.@size != k { undefined("invalid t1") };
+    let pk = rho;
+    range(0, k).fold(
+        pk, |i, pk|
+        let b = 1.shift_left(bitlen(_q - 1) - _d) - 1;  // = 1023
+        pk.append(simple_bit_pack(t1.@(i), b))
+    )
+);
+
+pk_decode: MlDsaParam -> Array U8 -> (Array U8, Vector RI);
+pk_decode = |param, pk| (
+    let MlDsaParam { k, _ } = param;
+    let blen = bitlen(_q - 1) - _d;                       // = 23 - 13 = 10
+    if pk.@size != 32 + 32 * k * blen { undefined("invalid pk") };
+    let rho = pk.get_sub(0, 32);
+    let z = Array::from_map(k, |i| pk.get_sub(32 + 32 * i * blen, 32 + 32 * (i+1) * blen));
+    let t1: Vector RI = Array::from_map(k, |i|
+        let b = 1.shift_left(bitlen(_q - 1) - _d) - 1;    // = 1023
+        simple_bit_unpack(z.@(i), b)
+    );
+    (rho, t1)
+);
+
+sk_encode: MlDsaParam -> Array U8 -> Array U8 -> Array U8 ->
+           Vector RI -> Vector RI -> Vector RI -> Array U8;
+sk_encode = |param, rho, __K, tr, s1, s2, t0| (
+    let MlDsaParam { k, l, eta, _ } = param;
+    if rho.@size != 32 { undefined("invalid rho") };
+    if __K.@size != 32 { undefined("invalid __K") };
+    if tr.@size != 64 { undefined("invalid 64") };
+    if s1.@size != l { undefined("invalid s1") };
+    if s2.@size != k { undefined("invalid s2") };
+    if t0.@size != k { undefined("invalid t0") };
+    let sk = rho.append(__K).append(tr);
+    let sk = range(0, l).map(|i| bit_pack(s1[i].iget, eta, eta)).fold(sk, append);
+    let sk = range(0, k).map(|i| bit_pack(s2[i].iget, eta, eta)).fold(sk, append);
+    let b = 1.shift_left(_d - 1);
+    let sk = range(0, k).map(|i| bit_pack(t0[i].iget, b - 1, b)).fold(sk, append);
+    sk
+);
+
+type _Decoder = (Array U8, I64);
+_read_bytes: I64 -> _Decoder -> (_Decoder, Array U8);
+_read_bytes = |size, (src, pos)| (
+    ((src, pos + size), src.get_sub(pos, pos + size))
+);
+
+_read_vec: I64 -> I64 -> (Array U8 -> a) -> _Decoder -> (_Decoder, Vector a);
+_read_vec = |size, k, f, decoder| (
+    range(0, k).fold(
+        (decoder, []), |i, (decoder, vec)|
+        let (decoder, v) = decoder._read_bytes(size);
+        (decoder, vec.push_back(f(v)))
+    )
+);
+
+sk_decode: MlDsaParam -> Array U8 ->
+    (Array U8, Array U8, Array U8, Vector RI, Vector RI, Vector RI);
+sk_decode = |param, sk| (
+    let MlDsaParam { k, l, eta, _ } = param;
+    let blen = bitlen(2*eta);
+    if sk.@size != 32 + 32 + 64 + 32*((l+k)*blen + _d*k) { undefined("invalid sk") };
+    let dec = (sk, 0);
+    let (dec, rho) = dec._read_bytes(32);
+    let (dec, __K) = dec._read_bytes(32);
+    let (dec, tr) = dec._read_bytes(64);
+    let (dec, s1) = dec._read_vec(32 * blen, l, |v| bit_unpack(v, eta, eta));
+    let (dec, s2) = dec._read_vec(32 * blen, k, |v| bit_unpack(v, eta, eta));
+    let b = 1.shift_left(_d - 1);
+    let (dec, t0) = dec._read_vec(32 * _d, k, |v| bit_unpack(v, b - 1, b));
+    (rho, __K, tr, s1, s2, t0)
+);
+
+sig_encode: MlDsaParam -> Array U8 -> Vector RI -> Vector R2 -> Array U8;
+sig_encode = |param, c_tilde, z, h| (
+    let MlDsaParam { k, l, lambda, gamma1, _ } = param;
+    if c_tilde.@size != lambda/4 { undefined("invalid c_tilde") };
+    if z.@size != l { undefined("invalid z") };
+    if h.@size != k { undefined("invalid h") };
+    let sig = c_tilde;
+    let sig = range(0, l).map(|i| bit_pack(z.@(i), gamma1 - 1, gamma1)).fold(sig, append);
+    let sig = sig.append(hint_bit_pack(param, h));
+    sig
+);
+
+sig_decode: MlDsaParam -> Array U8 -> Result ErrMsg (Array U8, Vector RI, Vector R2);
+sig_decode = |param, sig| (
+    let MlDsaParam { k, l, lambda, gamma1, omega, _ } = param;
+    let blen = 1 + bitlen(gamma1 - 1);
+    if sig.@size != lambda / 4 + l * 32 * blen + omega + k { undefined("invalid sig") };
+    let dec = (sig, 0);
+    let (dec, c_tilde) = dec._read_bytes(lambda / 4);
+    let (dec, z) = dec._read_vec(32 * blen, l, |v| bit_unpack(v, gamma1 - 1, gamma1));
+    let (dec, h) = dec._read_bytes(omega + k);
+    let h = *hint_bit_unpack(param, h);
+    pure $ (c_tilde, z, h)
 );
 
 // 7.4 High-Order and Low-Order Bits and Hints
@@ -329,29 +550,29 @@ low_bits = |param, r| decompose(param, r).@1;
 map_low_bits: MlDsaParam -> Array Zq -> Array I64;
 map_low_bits = |param, r| r.map(low_bits(param));
 
-make_hint: MlDsaParam -> Zq -> Zq -> Bool;
+make_hint: MlDsaParam -> Zq -> Zq -> Z2;
 make_hint = |param, z, r| (
     let r1 = high_bits(param, r);
     let v1 = high_bits(param, r + z);
-    r1 != v1
+    if r1 != v1 { one } else { zero }
 );
 
-map_make_hint: MlDsaParam -> Array Zq -> Array Zq -> Array Bool;
+map_make_hint: MlDsaParam -> Array Zq -> Array Zq -> Array Z2;
 map_make_hint = |param, z, r| (
     zip_array(z, r).map(make_hint(param).uncurry)
 );
 
-use_hint: MlDsaParam -> Bool -> Zq -> I64;
+use_hint: MlDsaParam -> Z2 -> Zq -> I64;
 use_hint = |param, h, r| (
     let MlDsaParam { gamma2, _ } = param;
     let m = (_q - 1) / (2 * gamma2);
     let (r1, r0) = decompose(param, r);
-    if h && r0 > 0 { (r1 + 1).modulo(m) };
-    if h && r0 <= 0 { (r1 - 1).modulo(m) };
+    if h == one && r0 > 0 { (r1 + 1).modulo(m) };
+    if h == one && r0 <= 0 { (r1 - 1).modulo(m) };
     r1
 );
 
-map_use_hint: MlDsaParam -> Array Bool -> Array Zq -> Array I64;
+map_use_hint: MlDsaParam -> Array Z2 -> Array Zq -> Array I64;
 map_use_hint = |param, h, r| (
     zip_array(h, r).map(use_hint(param).uncurry)
 );
@@ -432,54 +653,5 @@ multiply_ntt = |ah, bh| (
     Tq::make $ map2(mul, ah.@poly, bh.@poly)
 );
 
-
-/*
-//-------------------------------------------
-// p.27 4.3.1 Multiplication in the NTT Domain
-
-
-// 6. Internal Functions
-
-// 6.1 ML-DSA Key Generation (Internal)
-
-ml_dsa_keygen_internal: MlDsaParam -> Array U8 -> (Array U8, Array U8);
-ml_dsa_keygen_internal = |param, xi| (
-    let MlDsaParam { k, l, _ } = param;
-    let temp = hash_h(xi.push_back(k.u8).push_back(l.u8), 128);
-    let rho = temp.get_sub(0, 32);
-    let rho_dash = temp.get_sub(32, 32+64);
-    let __K = temp.get_sub(32+64, 128);
-    let ah = expand_a(param, rho);
-    let (s1, s2) = expand_s(param, rho_dash);
-    let t = multiply_ntts(ah, s1.map(ntt)).map(map(nttinv)).add_vec(s2);
-    undefined("not impl")
-);
-
-// 6.2 Internal Encapsulation
-
-ml_kem_encaps_internal: MlDsaParam -> Array U8 -> Array U8 -> (Array U8, Array U8);
-ml_kem_encaps_internal = |param, ek, m| (
-    let (k, r) = hash_g(m.append(hash_h(ek)));
-    let c = k_pke_encrypt(param, ek, m, r);
-    (k, c)
-);
-
-// 6.3 Internal Decapsulation
-
-ml_kem_decaps_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8;
-ml_kem_decaps_internal = |param, dk, c| (
-    let MlDsaParam { k, _ } = param;
-    let dk_pke = dk.get_sub(0, 384 * k);
-    let ek_pke = dk.get_sub(384 * k, 768 * k + 32);
-    let h = dk.get_sub(768 * k + 32, 768 * k + 64);
-    let z = dk.get_sub(768 * k + 64, 768 * k + 96);
-    let m_dash = k_pke_decrypt(param, dk_pke, c);
-    let (k_dash, r_dash) = hash_g(m_dash.append(h));
-    let k_bar = hash_j(z.append(c));
-    let c_dash = k_pke_encrypt(param, ek_pke, m_dash, r_dash);
-    let k_dash = if c != c_dash { k_bar } else { k_dash };
-    k_dash
-);
-*/
 //-------------------------------------------
 } // namespace _Private

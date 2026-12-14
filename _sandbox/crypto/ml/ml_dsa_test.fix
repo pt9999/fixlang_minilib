@@ -175,6 +175,101 @@ test_bit_pack_unpack = (
     )
 );
 
+test_hint_bit_pack_unpack: TestCase;
+test_hint_bit_pack_unpack = (
+    make_test("test_hint_bit_pack_unpack") $ |_|
+    let omega = 30;
+    let k = 3;
+    let param = ml_dsa_44.set_omega(omega).set_k(k);
+    let h: Vector R2 = Array::fill(k, zero);
+    let h = range(0, k).product(range(0, 10)).fold(
+        h, |(i,j), h|
+        let pos = k * j + i;
+        h[i][pos].iset(one)
+    );
+    let y = hint_bit_pack(param, h);
+    assert_equal("size", omega + k, y.@size);;
+    let h2 = hint_bit_unpack(param, y);
+    assert_equal("h2", ok(h), h2);;
+    let y2 = y.set(y.@size-1, 0xFF_U8);    // make malformed input
+    let h3 = hint_bit_unpack(param, y2);
+    assert_equal("h3", err("end_index out of range"), h3);;
+    pure()
+);
+
+test_pk_encode_decode: TestCase;
+test_pk_encode_decode = (
+    make_test("test_pk_encode_decode") $ |_|
+    let k = 3;
+    let param = ml_dsa_44.set_k(k);
+    let rho = Array::from_map(32, |i| (i + 100).u8);
+    let t1: Vector RI = Array::from_map(k, |i|
+        R::make $ Array::from_map(256, |j| (1000 * i + j) % 1024)
+    );
+    let pk = pk_encode(param, rho, t1);
+    let (rho2, t1_2) = pk_decode(param, pk);
+    assert_equal("rho", rho, rho2);;
+    assert_equal("t1", t1, t1_2)
+);
+
+test_sk_encode_decode: TestCase;
+test_sk_encode_decode = (
+    make_test("test_sk_encode_decode") $ |_|
+    let k = 4;
+    let l = 3;
+    let eta = 2;
+    let param = ml_dsa_44.set_k(k).set_l(l).set_eta(eta);
+    let rho = Array::from_map(32, |i| (i+11).u8);
+    let __K = Array::from_map(32, |i| (i+22).u8);
+    let tr = Array::from_map(64, |i| (i+33).u8);
+    let s1: Vector RI = Array::from_map(l, |i|
+        R::make $ Array::from_map(256, |j| (123*i + 45*j) % (2*eta+1) - eta)
+    );
+    let s2: Vector RI = Array::from_map(k, |i|
+        R::make $ Array::from_map(256, |j| (234*i + 56*j) % (2*eta+1) - eta)
+    );
+    let b = 1.shift_left(_d - 1);
+    let t0: Vector RI = Array::from_map(k, |i|
+        R::make $ Array::from_map(256, |j| (2345*i + 678*j) % (2*b) - (b - 1))
+    );
+    let sk = sk_encode(param, rho, __K, tr, s1, s2, t0);
+    let z = sk_decode(param, sk);
+    assert_equal("rho", rho, z.@0);;
+    assert_equal("__K", __K, z.@1);;
+    assert_equal("tr", tr, z.@2);;
+    assert_equal("s1", s1, z.@3);;
+    assert_equal("s2", s2, z.@4);;
+    assert_equal("t0", t0, z.@5);;
+    pure()
+);
+
+test_sig_encode_decode: TestCase;
+test_sig_encode_decode = (
+    make_test("test_sig_encode_decode") $ |_|
+    let k = 4;
+    let l = 3;
+    let lambda = 64;
+    let gamma1 = 1.shift_left(10);
+    let omega = 40;
+    let param = ml_dsa_44.set_k(k).set_l(l).set_lambda(lambda).set_gamma1(gamma1).set_omega(omega);
+    let c_tilde = Array::from_map(lambda/4, |i| (123*i).u8);
+    let z: Vector RI = Array::from_map(l, |i|
+        R::make $ Array::from_map(256, |j| (123*i + 45*j) % (2*gamma1) - (gamma1 - 1))
+    );
+    let h: Vector R2 = Array::fill(k, zero);
+    let h = range(0, k).product(range(0, 10)).fold(
+        h, |(i,j), h|
+        let pos = k * j + i;
+        h[i][pos].iset(one)
+    );
+    let sig = sig_encode(param, c_tilde, z, h);
+    let r = *sig_decode(param, sig).from_result;
+    assert_equal("c_tilde", c_tilde, r.@0);;
+    assert_equal("z", z, r.@1);;
+    assert_equal("h", h, r.@2);;
+    pure()
+);
+
 test_power2_round: TestCase;
 test_power2_round = (
     make_table_test("test_power2_round",
@@ -227,11 +322,11 @@ test_make_hint: TestCase;
 test_make_hint = (
     make_table_test("test_make_hint",
         [
-            (500, 500, 999, true),      // high_bits(500) = 0, high_bits(500 + 999) = 1
-            (500, 501, 999, false),     // high_bits(501) = 1, high_bits(501 + 999) = 1
-            (500, 1499, 1, false),      // high_bits(1499) = 1, high_bits(1499 + 1) = 1
-            (500, 1500, 1, true),       // high_bits(1500) = 1, high_bits(1500 + 1) = 2
-            (500, 1501, 1, false),      // high_bits(1501) = 2, high_bits(1501 + 1) = 2
+            (500, 500, 999, one: Z2),      // high_bits(500) = 0, high_bits(500 + 999) = 1
+            (500, 501, 999, zero),     // high_bits(501) = 1, high_bits(501 + 999) = 1
+            (500, 1499, 1, zero),      // high_bits(1499) = 1, high_bits(1499 + 1) = 1
+            (500, 1500, 1, one),       // high_bits(1500) = 1, high_bits(1500 + 1) = 2
+            (500, 1501, 1, zero),      // high_bits(1501) = 2, high_bits(1501 + 1) = 2
         ],
         |(gamma2, r, z, expected)|
         let param = ml_dsa_44.set_gamma2(gamma2);
@@ -244,14 +339,14 @@ test_use_hint: TestCase;
 test_use_hint = (
     make_table_test("test_use_hint",
         [
-            (32, false, 96, 1),      // decompose(96) = (1, 32)
-            (32, true,  96, 2),      // decompose(96) = (1, 32)
-            (32, false, 33, 1),      // decompose(33) = (1, -31)
-            (32, true,  33, 0),      // decompose(33) = (1, -31)
-            (32, false, _q - 32, 0),       // decompose(_q-32) = (0, -31)
-            (32, true, _q - 32, 130943),   // decompose(_q-32) = (0, -31)
-            (32, false, _q - 33, 130943),  // decompose(_q-33) = (130943, 32)
-            (32, true, _q - 33, 0),        // decompose(_q-33) = (130943, 32)
+            (32, zero:Z2, 96, 1),      // decompose(96) = (1, 32)
+            (32, one,  96, 2),      // decompose(96) = (1, 32)
+            (32, zero, 33, 1),      // decompose(33) = (1, -31)
+            (32, one,  33, 0),      // decompose(33) = (1, -31)
+            (32, zero, _q - 32, 0),       // decompose(_q-32) = (0, -31)
+            (32, one, _q - 32, 130943),   // decompose(_q-32) = (0, -31)
+            (32, zero, _q - 33, 130943),  // decompose(_q-33) = (130943, 32)
+            (32, one, _q - 33, 0),        // decompose(_q-33) = (130943, 32)
         ],
         |(gamma2, h, r, expected)|
         let param = ml_dsa_44.set_gamma2(gamma2);
@@ -259,6 +354,8 @@ test_use_hint = (
         assert_equal("eq", expected, actual)
     )
 );
+
+
 
 test_bitrev8: TestCase;
 test_bitrev8 = (
@@ -324,6 +421,10 @@ main: IO () = (
         test_coeff_from_half_byte,
         test_simple_bit_pack_unpack,
         test_bit_pack_unpack,
+        test_hint_bit_pack_unpack,
+        test_pk_encode_decode,
+        test_sk_encode_decode,
+        test_sig_encode_decode,
         test_power2_round,
         test_decompose_high_low_bits,
         test_make_hint,

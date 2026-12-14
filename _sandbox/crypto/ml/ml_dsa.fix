@@ -392,20 +392,6 @@ map_use_hint = |param, h, r| (
 //-------------------------------------------
 //  7.5 NTT and NTT^-1
 
-bitrev8: Array U8;
-bitrev8 = Array::from_map(256, |r|
-    range(0, 8).fold(
-        0, |i, x|
-        if r.bit_and(1.shift_left(7-i)) == 0 { x };
-        x.bit_or(1.shift_left(i))
-    ).u8
-);
-
-zeta_pow_bitrev8: Array Zq;
-zeta_pow_bitrev8 = Array::from_map(256, |i|
-    zq(_zeta).pow_by_U64(bitrev8.@(i).u64)
-);
-
 ntt: Rq -> Tq;
 ntt = |w| (
     let wh = w.@poly;  // w hat
@@ -431,60 +417,58 @@ ntt = |w| (
     Tq::make $ wh
 );
 
-/*
-// p.27: Algorithm 10 NTT^-1 (𝑓^)
 nttinv: Tq -> Rq;
-nttinv = |fh| (
-    let f = fh.@poly;
-    let f = f.ensure_size(_n);
-    let f = loop(
-        (f, 127, 2), |(f, i, len)|
-        if len > 128 { break $ f };
-        let (f, i) = range_step(0, 256, 2*len).fold(
-            (f, i), |start, (f, i)|
-            let zeta = zeta_pow_bitrev7.@(i);
-            let i = i - 1;
-            let f = range(start, start + len).fold(
-                f, |j, f|
-                let t = f.@(j);
-                let f = f.set(j, t + f.@(j + len));
-                let f = f.set(j + len, zeta * (f.@(j + len) - t));
-                f
+nttinv = |wh| (
+    let w = wh.@poly;
+    let w = w.ensure_size(_n);
+    let w = loop(
+        (w, 256, 1), |(w, m, len)|
+        if len >= 256 { break $ w };
+        let (w, m) = range_step(0, 256, 2*len).fold(
+            (w, m), |start, (w, m)|
+            let m = m - 1;
+            let zeta = -zeta_pow_bitrev8.@(m);
+            let w = range(start, start + len).fold(
+                w, |j, w|
+                let t = w.@(j);
+                let w = w.set(j,       t + w.@(j + len));
+                let w = w.set(j + len, t - w.@(j + len));
+                let w = w.set(j + len, zeta * w.@(j + len));
+                w
             );
-            (f, i)
+            (w, m)
         );
-        continue $ (f, i, len*2)
+        continue $ (w, m, len*2)
     );
-    let f = f.map(mul(zq(3303)));   // multiply every entry by 3303 = 128^-1 mod q
-    Rq::make $ f
+    let w = w.map(mul(zq(8347681)));   // multiply every entry by 8347681 = 256^-1 mod q
+    R::make $ w
 );
 
+bitrev8: Array U8;
+bitrev8 = Array::from_map(256, |r|
+    range(0, 8).fold(
+        0, |i, x|
+        if r.bit_and(1.shift_left(7-i)) == 0 { x };
+        x.bit_or(1.shift_left(i))
+    ).u8
+);
+
+zeta_pow_bitrev8: Array Zq;
+zeta_pow_bitrev8 = Array::from_map(256, |i|
+    zq(_zeta).pow_by_U64(bitrev8.@(i).u64)
+);
+
+// 7.6 Arithmetic Under NTT
+
+multiply_ntt: Tq -> Tq -> Tq;
+multiply_ntt = |ah, bh| (
+    Tq::make $ map2(mul, ah.@poly, bh.@poly)
+);
+
+
+/*
 //-------------------------------------------
 // p.27 4.3.1 Multiplication in the NTT Domain
-
-multiply_ntts: Tq -> Tq -> Tq;
-multiply_ntts = |fh, gh| (
-    let fh = fh.@poly;
-    let gh = gh.@poly;
-    Tq::make $ range(0, 128).fold(
-        Array::fill(_n, zero), |i, hh|
-        let z = zeta_pow_2bitrev7_plus1.@(i);
-        let (c0, c1) = base_case_multiply(fh.@(2*i), fh.@(2*i+1), gh.@(2*i), gh.@(2*i+1), z);
-        hh.set(2*i, c0).set(2*i+1, c1)
-    )
-);
-
-base_case_multiply: Zq -> Zq -> Zq -> Zq -> Zq -> (Zq, Zq);
-base_case_multiply = |a0, a1, b0, b1, c| (
-    let c0 = a0 * b0 + a1 * b1 * c;
-    let c1 = a0 * b1 + a1 * b0;
-    (c0, c1)
-);
-
-zeta_pow_2bitrev7_plus1: Array Zq;
-zeta_pow_2bitrev7_plus1 = Array::from_map(128, |i|
-    zq(_zeta).pow_by_U64(2_U64 * bitrev7.@(i).u64 + 1_U64)
-);
 
 
 // 6. Internal Functions

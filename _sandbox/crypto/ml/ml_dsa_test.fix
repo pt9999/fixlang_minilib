@@ -260,6 +260,58 @@ test_use_hint = (
     )
 );
 
+test_bitrev8: TestCase;
+test_bitrev8 = (
+    make_test("test_bitrev8") $ |_|
+    //println("bitrev8="+bitrev8.to_string).lift;;
+    range(0, 256).foreach_m(|i|
+        let ir = bitrev8.@(i).i64;
+        let ii = bitrev8.@(ir).i64;
+        assert_equal(i.to_string, i, ii)
+    )
+);
+
+test_ntt: TestCase;
+test_ntt = (
+    make_test("test_ntt") $ |_|
+    let f: Rq = R::make $ Array::from_map(100, |i| i*3).map(zq);
+    let fh = ntt(f);
+    let f2 = nttinv(fh);
+    assert_equal("eq", f.@poly, f2.@poly)
+);
+
+namespace RqTest {
+    to_modular: Rq -> Modular (Polynomial Zq);
+    to_modular = |f| Modular::make(Polynomial::make(f.@poly), _modulus);
+
+    // modulus: X^n + 1
+    _modulus: Polynomial Zq;
+    _modulus = (
+        Polynomial::make $ Array::fill(_n + 1, zero).set(0, one).set(_n, one)
+    );
+}
+
+test_multiply_ntt: TestCase;
+test_multiply_ntt = (
+    make_test("test_multiply_ntt") $ |_|
+    let f: Rq = R::make $ [1, 2, 3].map(zq);
+    let g: Rq = R::make $ [4, 5, 6].map(zq);
+    //let f: Rq = R::make $ Array::from_map(100, |i| i*3).map(zq);
+    //let g: Rq = R::make $ Array::from_map(100, |i| i*5+2).map(zq);
+    let fh = ntt(f);
+    let gh = ntt(g);
+    let hh = multiply_ntt(fh, gh);
+    let h = nttinv(hh);
+    let expected = (
+        // polynomial multiplication = convolution
+        let f = RqTest::to_modular(f);
+        let g = RqTest::to_modular(g);
+        let h = f * g;
+        h.@value.@coeff.ensure_size(256)
+    );
+    assert_equal("eq", expected, h.@poly)
+);
+
 main: IO () = (
     [
         test_zq,
@@ -276,5 +328,8 @@ main: IO () = (
         test_decompose_high_low_bits,
         test_make_hint,
         test_use_hint,
+        test_bitrev8,
+        test_ntt,
+        test_multiply_ntt,
     ].run_test_driver
 );

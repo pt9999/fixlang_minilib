@@ -190,13 +190,13 @@ type Zq = Zm Q8380417;
 zq: I64 -> Zq = Zm::make;
 
 // The ring of single-variable polynomials over Z modulo X^256 + 1
-type RI = R I64;
+type R = Ra I64;
 
 // The ring of single-variable polynomials over Z2 modulo X^256 + 1
-type R2 = R Z2;
+type R2 = Ra Z2;
 
 // The ring of single-variable polynomials over Zq modulo X^256 + 1
-type Rq = R Zq;
+type Rq = Ra Zq;
 
 // Direct product of 256 copies of Zq.
 type Tq = unbox struct {
@@ -285,12 +285,12 @@ ml_kem_decaps_internal = |param, dk, c| (
 //-------------------------------------------
 // 7.1 Conversion Between Data Types
 
-coeff_from_three_bytes: U8 -> U8 -> U8 -> Option I64;
+coeff_from_three_bytes: U8 -> U8 -> U8 -> Option Zq;
 coeff_from_three_bytes = |b0, b1, b2| (
     let b2 = b2.i64;
     let b2 = if b2 > 127 { b2 - 128 } else { b2 };
     let z = 1.shift_left(16) * b2 + 1.shift_left(8) * b1.i64 + b0.i64;
-    if z < _q { some(z) } else { none() }
+    if z < _q { some(zq(z)) } else { none() }
 );
 
 coeff_from_half_byte: MlDsaParam -> I64 -> Option I64;
@@ -301,7 +301,7 @@ coeff_from_half_byte = |param, b| (
     none()
 );
 
-simple_bit_pack: RI -> I64 -> Array U8;
+simple_bit_pack: R -> I64 -> Array U8;
 simple_bit_pack = |w, b| (
     let l = bitlen(b);
     let z = BitString::zeros(0);
@@ -313,7 +313,7 @@ simple_bit_pack = |w, b| (
     z.to_bytes
 );
 
-bit_pack: RI -> I64 -> I64 -> Array U8;
+bit_pack: R -> I64 -> I64 -> Array U8;
 bit_pack = |w, a, b| (
     let l = bitlen(a + b);
     let z = BitString::zeros(0);
@@ -325,7 +325,7 @@ bit_pack = |w, a, b| (
     z.to_bytes
 );
 
-simple_bit_unpack: Array U8 -> I64 -> RI;
+simple_bit_unpack: Array U8 -> I64 -> R;
 simple_bit_unpack = |v, b| (
     let c = bitlen(b);
     if v.@size != 32 * c { undefined("invalid size of v") };
@@ -333,10 +333,10 @@ simple_bit_unpack = |v, b| (
     let w = Array::from_map(256, |i|
         z.get_bits(i*c, (i+1)*c).from_bits(c).i64
     );
-    R::make(w)
+    Ra::make(w)
 );
 
-bit_unpack: Array U8 -> I64 -> I64 -> RI;
+bit_unpack: Array U8 -> I64 -> I64 -> R;
 bit_unpack = |v, a, b| (
     let c = bitlen(a + b);
     if v.@size != 32 * c { undefined("invalid size of v") };
@@ -344,7 +344,7 @@ bit_unpack = |v, a, b| (
     let w = Array::from_map(256, |i|
         b - z.get_bits(i*c, (i+1)*c).from_bits(c).i64
     );
-    R::make(w)
+    Ra::make(w)
 );
 
 hint_bit_pack: MlDsaParam -> Vector R2 -> Array U8;
@@ -401,7 +401,23 @@ hint_bit_unpack = |param, y| (
 
 // 7.2 Encodings of ML-DSA Keys and Signatures
 
-pk_encode: MlDsaParam -> Array U8 -> Vector RI -> Array U8;
+type _Decoder = (Array U8, I64);
+
+_read_bytes: I64 -> _Decoder -> (_Decoder, Array U8);
+_read_bytes = |size, (src, pos)| (
+    ((src, pos + size), src.get_sub(pos, pos + size))
+);
+
+_read_bytes_vec: I64 -> I64 -> _Decoder -> (_Decoder, Vector (Array U8));
+_read_bytes_vec = |size, k, decoder| (
+    range(0, k).fold(
+        (decoder, []), |i, (decoder, vec)|
+        let (decoder, v) = decoder._read_bytes(size);
+        (decoder, vec.push_back(v))
+    )
+);
+
+pk_encode: MlDsaParam -> Array U8 -> Vector R -> Array U8;
 pk_encode = |param, rho, t1| (
     let MlDsaParam { k, _ } = param;
     if rho.@size != 32 { undefined("invalid rho") };
@@ -414,22 +430,21 @@ pk_encode = |param, rho, t1| (
     )
 );
 
-pk_decode: MlDsaParam -> Array U8 -> (Array U8, Vector RI);
+pk_decode: MlDsaParam -> Array U8 -> (Array U8, Vector R);
 pk_decode = |param, pk| (
     let MlDsaParam { k, _ } = param;
     let blen = bitlen(_q - 1) - _d;                       // = 23 - 13 = 10
     if pk.@size != 32 + 32 * k * blen { undefined("invalid pk") };
-    let rho = pk.get_sub(0, 32);
-    let z = Array::from_map(k, |i| pk.get_sub(32 + 32 * i * blen, 32 + 32 * (i+1) * blen));
-    let t1: Vector RI = Array::from_map(k, |i|
-        let b = 1.shift_left(bitlen(_q - 1) - _d) - 1;    // = 1023
-        simple_bit_unpack(z.@(i), b)
-    );
+    let dec = (pk, 0);
+    let (dec, rho) = dec._read_bytes(32);
+    let (dec, z) = dec._read_bytes_vec(32 * blen, k);
+    let b = 1.shift_left(bitlen(_q - 1) - _d) - 1;    // = 1023
+    let t1 = z.map(|v| simple_bit_unpack(v, b));
     (rho, t1)
 );
 
 sk_encode: MlDsaParam -> Array U8 -> Array U8 -> Array U8 ->
-           Vector RI -> Vector RI -> Vector RI -> Array U8;
+           Vector R -> Vector R -> Vector R -> Array U8;
 sk_encode = |param, rho, __K, tr, s1, s2, t0| (
     let MlDsaParam { k, l, eta, _ } = param;
     if rho.@size != 32 { undefined("invalid rho") };
@@ -446,23 +461,8 @@ sk_encode = |param, rho, __K, tr, s1, s2, t0| (
     sk
 );
 
-type _Decoder = (Array U8, I64);
-_read_bytes: I64 -> _Decoder -> (_Decoder, Array U8);
-_read_bytes = |size, (src, pos)| (
-    ((src, pos + size), src.get_sub(pos, pos + size))
-);
-
-_read_vec: I64 -> I64 -> (Array U8 -> a) -> _Decoder -> (_Decoder, Vector a);
-_read_vec = |size, k, f, decoder| (
-    range(0, k).fold(
-        (decoder, []), |i, (decoder, vec)|
-        let (decoder, v) = decoder._read_bytes(size);
-        (decoder, vec.push_back(f(v)))
-    )
-);
-
 sk_decode: MlDsaParam -> Array U8 ->
-    (Array U8, Array U8, Array U8, Vector RI, Vector RI, Vector RI);
+    (Array U8, Array U8, Array U8, Vector R, Vector R, Vector R);
 sk_decode = |param, sk| (
     let MlDsaParam { k, l, eta, _ } = param;
     let blen = bitlen(2*eta);
@@ -471,14 +471,17 @@ sk_decode = |param, sk| (
     let (dec, rho) = dec._read_bytes(32);
     let (dec, __K) = dec._read_bytes(32);
     let (dec, tr) = dec._read_bytes(64);
-    let (dec, s1) = dec._read_vec(32 * blen, l, |v| bit_unpack(v, eta, eta));
-    let (dec, s2) = dec._read_vec(32 * blen, k, |v| bit_unpack(v, eta, eta));
+    let (dec, y) = dec._read_bytes_vec(32 * blen, l);
+    let (dec, z) = dec._read_bytes_vec(32 * blen, k);
+    let (dec, w) = dec._read_bytes_vec(32 * _d, k);
+    let s1 = y.map(|v| bit_unpack(v, eta, eta));
+    let s2 = z.map(|v| bit_unpack(v, eta, eta));
     let b = 1.shift_left(_d - 1);
-    let (dec, t0) = dec._read_vec(32 * _d, k, |v| bit_unpack(v, b - 1, b));
+    let t0 = w.map(|v| bit_unpack(v, b - 1, b));
     (rho, __K, tr, s1, s2, t0)
 );
 
-sig_encode: MlDsaParam -> Array U8 -> Vector RI -> Vector R2 -> Array U8;
+sig_encode: MlDsaParam -> Array U8 -> Vector R -> Vector R2 -> Array U8;
 sig_encode = |param, c_tilde, z, h| (
     let MlDsaParam { k, l, lambda, gamma1, _ } = param;
     if c_tilde.@size != lambda/4 { undefined("invalid c_tilde") };
@@ -490,20 +493,21 @@ sig_encode = |param, c_tilde, z, h| (
     sig
 );
 
-sig_decode: MlDsaParam -> Array U8 -> Result ErrMsg (Array U8, Vector RI, Vector R2);
+sig_decode: MlDsaParam -> Array U8 -> Result ErrMsg (Array U8, Vector R, Vector R2);
 sig_decode = |param, sig| (
     let MlDsaParam { k, l, lambda, gamma1, omega, _ } = param;
     let blen = 1 + bitlen(gamma1 - 1);
     if sig.@size != lambda / 4 + l * 32 * blen + omega + k { undefined("invalid sig") };
     let dec = (sig, 0);
     let (dec, c_tilde) = dec._read_bytes(lambda / 4);
-    let (dec, z) = dec._read_vec(32 * blen, l, |v| bit_unpack(v, gamma1 - 1, gamma1));
-    let (dec, h) = dec._read_bytes(omega + k);
-    let h = *hint_bit_unpack(param, h);
+    let (dec, x) = dec._read_bytes_vec(32 * blen, l);
+    let (dec, y) = dec._read_bytes(omega + k);
+    let z = x.map(|v| bit_unpack(v, gamma1 - 1, gamma1));
+    let h = *hint_bit_unpack(param, y);
     pure $ (c_tilde, z, h)
 );
 
-w1_encode: MlDsaParam -> Vector RI -> Array U8;
+w1_encode: MlDsaParam -> Vector R -> Array U8;
 w1_encode = |param, w1| (
     let MlDsaParam { k, gamma2, _ } = param;
     if w1.@size != k { undefined("invalid w1") };
@@ -516,7 +520,7 @@ w1_encode = |param, w1| (
 
 // 7.3 Pseudorandom Sampling
 
-sample_in_ball: MlDsaParam -> Array U8 -> RI;
+sample_in_ball: MlDsaParam -> Array U8 -> R;
 sample_in_ball = |param, rho| (
     let MlDsaParam { lambda, tau, _ } = param;
     if rho.@size != lambda/4 { undefined("invalid rho") };
@@ -538,7 +542,51 @@ sample_in_ball = |param, rho| (
         let c = c.set(j, if b { -1 } else { 1 });
         (ctx, c)
     );
-    R::make $ c
+    Ra::make $ c
+);
+
+rej_ntt_poly: Array U8 -> Tq;
+rej_ntt_poly = |rho| (
+    if rho.@size != 34 { undefined("invalid rho") };
+    let ctx = hash_g_init;
+    let ctx = ctx.absorb(rho);
+    let ah: Array Zq = Array::fill(256, zero);
+    let ah = loop(
+        (ctx, ah, 0), |(ctx, ah, j)|
+        if j >= 256 { break $ ah };
+        let (ctx, s) = ctx.squeeze(3);
+        let opt = coeff_from_three_bytes(s.@(0), s.@(1), s.@(2));
+        match opt {
+            none() => continue $ (ctx, ah, j),
+            some(v) => continue $ (ctx, ah.set(j, v), j + 1)
+        }
+    );
+    Tq::make $ ah
+);
+
+rej_bounded_poly: MlDsaParam -> Array U8 -> R;
+rej_bounded_poly = |param, rho| (
+    if rho.@size != 66 { undefined("invalid rho") };
+    let ctx = hash_h_init;
+    let ctx = ctx.absorb(rho);
+    let a: Array I64 = Array::fill(256, zero);
+    let a = loop(
+        (ctx, a, 0), |(ctx, a, j)|
+        if j >= 256 { break $ a };
+        let (ctx, z) = ctx.squeeze(1).map(|z| z.@(0).i64);
+        let z0 = coeff_from_half_byte(param, z % 16);
+        let z1 = coeff_from_half_byte(param, z / 16);
+        let (a, j) = match z0 {
+            none() => (a, j),
+            some(v) => (a.set(j, v), j + 1)
+        };
+        let (a, j) = match z1 {
+            none() => (a, j),
+            some(v) => if j < 256 { (a.set(j, v), j + 1) } else (a, j)
+        };
+        continue $ (ctx, a, j)
+    );
+    Ra::make $ a
 );
 
 // 7.4 High-Order and Low-Order Bits and Hints
@@ -667,7 +715,7 @@ nttinv = |wh| (
         continue $ (w, m, len*2)
     );
     let w = w.map(mul(zq(8347681)));   // multiply every entry by 8347681 = 256^-1 mod q
-    R::make $ w
+    Ra::make $ w
 );
 
 bitrev8: Array U8;

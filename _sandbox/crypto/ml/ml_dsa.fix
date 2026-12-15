@@ -165,6 +165,11 @@ modulo_pm = |m, v| (
     if v <= m/2 { v } else { v - m }
 );
 
+// infinity norm
+trait a: InfNorm { inf_norm: a -> I64; }
+impl I64: InfNorm { inf_norm = |w| w.abs; }
+impl [a: InfNorm] Array a: InfNorm { inf_norm = |arr| arr.to_iter.map(inf_norm).fold(0, max); }
+
 // p.5 Zm
 
 type Q2 = unbox struct {};
@@ -187,6 +192,8 @@ type Z2 = Zm Q2;
 
 type Zq = Zm Q8380417;
 
+impl Zm Q8380417: InfNorm { inf_norm = |w| w.i64.modulo_pm(_q).abs; }
+
 zq: I64 -> Zq = Zm::make;
 
 // The ring of single-variable polynomials over Z modulo X^256 + 1
@@ -197,6 +204,16 @@ type R2 = Ra Z2;
 
 // The ring of single-variable polynomials over Zq modulo X^256 + 1
 type Rq = Ra Zq;
+
+namespace R {
+    to_Rq: R -> Rq = map(zq);
+}
+
+namespace Rq {
+    to_R: Rq -> R = map(i64);
+}
+
+impl [a: InfNorm] Ra a: InfNorm { inf_norm = |r| r.@poly.inf_norm; }
 
 // Direct product of 256 copies of Zq.
 type Tq = unbox struct {
@@ -233,11 +250,11 @@ hash_g_init = XOF::init(128);
 
 //-------------------------------------------
 // 6. Internal Functions
-/*
 
 // 6.1 ML-DSA Key Generation (Internal)
 ml_dsa_keygen_internal: MlDsaParam -> Array U8 -> (Array U8, Array U8);
 ml_dsa_keygen_internal = |param, xi| (
+    if xi.@size != 32 { undefined("invalid xi") };
     let MlDsaParam { k, l, _ } = param;
     let temp = hash_h(xi.push_back(k.u8).push_back(l.u8), 128);
     let rho = temp.get_sub(0, 32);
@@ -245,41 +262,80 @@ ml_dsa_keygen_internal = |param, xi| (
     let __K = temp.get_sub(32+64, 128);
     let ah = expand_a(param, rho);
     let (s1, s2) = expand_s(param, rho_dash);
-    let t = mul_mat_vec(ah, s1.map(map(zq) >> ntt)).map(nttinv).add_vec(s2.map(zq));
-    let (t1, t0) = map_power2_round(t);
+    let s1h: Vector Tq = s1.map(to_Rq).map(ntt);
+    let a_s1: Vector Rq = mul_mat_vec(ah, s1h).map(nttinv);
+    let t: Vector Rq = a_s1.add_vec(s2.map(to_Rq));
+    let (t1: Vector R, t0: Vector R) = map_power2_round(t);
     let pk = pk_encode(param, rho, t1);
     let tr = hash_h(pk, 64);
     let sk = sk_encode(param, rho, __K, tr, s1, s2, t0);
     (pk, sk)
 );
 
-
-// 6.2 Internal Encapsulation
-
-ml_kem_encaps_internal: MlDsaParam -> Array U8 -> Array U8 -> (Array U8, Array U8);
-ml_kem_encaps_internal = |param, ek, m| (
-    let (k, r) = hash_g(m.append(hash_h(ek)));
-    let c = k_pke_encrypt(param, ek, m, r);
-    (k, c)
+// 6.2 ML-DSA Signing (Internal)
+ml_dsa_sign_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Array U8; // TODO: m_dash can be BitString?
+ml_dsa_sign_internal = |param, sk, m_dash, rnd| (
+    // size of sk is checked in sk_decode
+    if rnd.@size != 32 { undefined("invalid xi") };
+    let MlDsaParam { k, l, lambda, gamma1, gamma2, beta, omega, _ } = param;
+    let (rho, __K, tr, s1, s2, t0) = sk_decode(param, sk);
+    let s1h: Vector Tq = s1.map(to_Rq).map(ntt);
+    let s2h: Vector Tq = s2.map(to_Rq).map(ntt);
+    let t0h: Vector Tq = t0.map(to_Rq).map(ntt);
+    let ah: Matrix Tq = expand_a(param, rho);
+    let mu: Array U8 = hash_h(tr.append(m_dash), 64);     // TODO: m_dash can be BitString?
+    let rho_dash2: Array U8 = hash_h(__K.append(rnd).append(mu), 64);
+    let state = _SignState {
+        c_tilde: [],
+        z: none(),
+        h: none(),
+        kappa: 0
+    };
+    let state = loop(
+        state, |state|
+        if state.@z.is_some && state.@h.is_some {
+            break $ state
+        };
+        let y: Vector Rq = expand_mask(param, rho_dash2, state.@kappa).map(to_Rq);
+        let wh: Vector Tq = mul_mat_vec(ah, y.map(ntt));
+        let w: Vector Rq = wh.map(nttinv);
+        let w1: Vector R = map_high_bits(param, w);
+        let c_tilde: Array U8 = hash_h(mu.append(w1_encode(param, w1)), lambda / 4);
+        let state = state[^c_tilde].iset(c_tilde);
+        let c: Rq = sample_in_ball(param, c_tilde).to_Rq;
+        let ch: Tq = ntt(c);
+        let cs1: Vector Rq = s1h.map(mul(ch)).map(nttinv);
+        let cs2: Vector Rq = s2h.map(mul(ch)).map(nttinv);
+        let z: Vector Rq = add_vec(y, cs1);
+        let state = state[^z].iset(some(z));
+        let r0 = map_low_bits(param, sub_vec(w, cs2));
+        let state = if z.inf_norm >= gamma1 - beta || r0.inf_norm >= gamma2 - beta {
+            state.set_z(none()).set_h(none())
+        } else {
+            let ct0: Vector Rq = t0h.map(mul(ch)).map(nttinv);
+            let h: Vector R2 = map_make_hint(param, neg_vec(ct0), add_vec(sub_vec(w, cs2), ct0));
+            if ct0.inf_norm >= gamma2 || number_of_ones_in_hint(h) > omega {
+                state.set_z(none()).set_h(none())
+            };
+            let state = state[^h].iset(some(h));
+            state
+        };
+        let state = state[^kappa].imod(add(l));
+        continue $ state
+    );
+    let _SignState { c_tilde, z, h, _ } = state;
+    let z: Vector Rq = z.as_some;
+    let h: Vector R2 = h.as_some;
+    let sig = sig_encode(param, c_tilde, z.map(|rq| rq.to_R.map(modulo_pm(_q))), h);
+    sig
 );
 
-// 6.3 Internal Decapsulation
-
-ml_kem_decaps_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8;
-ml_kem_decaps_internal = |param, dk, c| (
-    let MlDsaParam { k, _ } = param;
-    let dk_pke = dk.get_sub(0, 384 * k);
-    let ek_pke = dk.get_sub(384 * k, 768 * k + 32);
-    let h = dk.get_sub(768 * k + 32, 768 * k + 64);
-    let z = dk.get_sub(768 * k + 64, 768 * k + 96);
-    let m_dash = k_pke_decrypt(param, dk_pke, c);
-    let (k_dash, r_dash) = hash_g(m_dash.append(h));
-    let k_bar = hash_j(z.append(c));
-    let c_dash = k_pke_encrypt(param, ek_pke, m_dash, r_dash);
-    let k_dash = if c != c_dash { k_bar } else { k_dash };
-    k_dash
-);
-*/
+type _SignState = unbox struct {
+    c_tilde: Array U8,
+    z: Option (Vector Rq),
+    h: Option (Vector R2),
+    kappa: I64
+};
 
 //-------------------------------------------
 // 7. Auxiliary Functions
@@ -647,10 +703,10 @@ power2_round = |r| (
     (r1, r0)
 );
 
-map_power2_round: Array Zq -> (Array I64, Array I64);
+map_power2_round: Vector Rq -> (Vector R, Vector R);
 map_power2_round = |r| (
-    let r1r0 = r.map(power2_round);
-    (r1r0.map(Tuple2::@0), r1r0.map(Tuple2::@1))
+    let r1r0 = r.map(map(power2_round));
+    (r1r0.map(map(Tuple2::@0)), r1r0.map(map(Tuple2::@1)))
 );
 
 decompose: MlDsaParam -> Zq -> (I64, I64);
@@ -674,14 +730,14 @@ map_decompose = |param, r| (
 high_bits: MlDsaParam -> Zq -> I64;
 high_bits = |param, r| decompose(param, r).@0;
 
-map_high_bits: MlDsaParam -> Array Zq -> Array I64;
-map_high_bits = |param, r| r.map(high_bits(param));
+map_high_bits: MlDsaParam -> Vector Rq -> Vector R;
+map_high_bits = |param, r| r.map(map(high_bits(param)));
 
 low_bits: MlDsaParam -> Zq -> I64;
 low_bits = |param, r| decompose(param, r).@1;
 
-map_low_bits: MlDsaParam -> Array Zq -> Array I64;
-map_low_bits = |param, r| r.map(low_bits(param));
+map_low_bits: MlDsaParam -> Vector Rq -> Vector R;
+map_low_bits = |param, r| r.map(map(low_bits(param)));
 
 make_hint: MlDsaParam -> Zq -> Zq -> Z2;
 make_hint = |param, z, r| (
@@ -690,9 +746,14 @@ make_hint = |param, z, r| (
     if r1 != v1 { one } else { zero }
 );
 
-map_make_hint: MlDsaParam -> Array Zq -> Array Zq -> Array Z2;
+map_make_hint: MlDsaParam -> Vector Rq -> Vector Rq -> Vector R2;
 map_make_hint = |param, z, r| (
-    map2(make_hint(param), z, r)
+    map2(map2(make_hint(param)), z, r)
+);
+
+number_of_ones_in_hint: Vector R2 -> I64;
+number_of_ones_in_hint = |h| (
+    h.to_iter.flat_map(|r| r.@poly.to_iter).map(i64).sum
 );
 
 use_hint: MlDsaParam -> Z2 -> Zq -> I64;

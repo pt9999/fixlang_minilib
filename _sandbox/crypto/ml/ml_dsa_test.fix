@@ -15,6 +15,54 @@ import Minilib.Text.Hex;
 import Minilib.Testing.UnitTest;
 import Minilib.Trait.Traversable;
 
+test_bitlen: TestCase;
+test_bitlen = (
+    make_table_test("test_bitlen",
+        [
+            (1, 1),
+            (2, 2),
+            (3, 2),
+            (4, 3),
+            (I64::maximum, 63),
+        ],
+        |(a, expected)|
+        assert_equal("eq", expected, bitlen(a))
+    )
+);
+
+test_modulo: TestCase;
+test_modulo = (
+    make_table_test("test_modulo",
+        [
+            (-151, 100, 49),
+            (-150, 100, 50),
+            (-149, 100, 51),
+            (149, 100, 49),
+            (150, 100, 50),
+            (151, 100, 51),
+        ],
+        |(v, m, expected)|
+        assert_equal("eq", expected, v.modulo(m))
+    )
+);
+
+test_modulo_pm: TestCase;
+test_modulo_pm = (
+    make_table_test("test_modulo_pm",
+        [
+            (-151, 100, 49),
+            (-150, 100, 50),
+            (-149, 100, -49),
+            (149, 100, 49),
+            (150, 100, 50),
+            (151, 100, -49),
+        ],
+        |(v, m, expected)|
+        assert_equal("eq", expected, v.modulo_pm(m))
+    )
+);
+
+
 test_zq: TestCase;
 test_zq = (
     make_test("test_zq") $ |_|
@@ -52,51 +100,26 @@ test_rq = (
     pure()
 );
 
-test_modulo: TestCase;
-test_modulo = (
-    make_table_test("test_modulo",
-        [
-            (-151, 100, 49),
-            (-150, 100, 50),
-            (-149, 100, 51),
-            (149, 100, 49),
-            (150, 100, 50),
-            (151, 100, 51),
-        ],
-        |(v, m, expected)|
-        assert_equal("eq", expected, v.modulo(m))
-    )
-);
+test_ml_dsa_keygen_sign_internal: TestCase;
+test_ml_dsa_keygen_sign_internal = (
+    make_test("test_ml_dsa_keygen_sign_internal") $ |_|
+    let param = ml_dsa_44;
+    let MlDsaParam { k, l, eta, lambda, gamma1, omega, _ } = param;
+    let xi = Array::from_map(32, |i| (i+123).u8);
+    let (pk, sk) = ml_dsa_keygen_internal(param, xi);
+    //emprintln("pk=" + pk.to_string_hex);;
+    //emprintln("sk=" + sk.to_string_hex);;
+    // only checks for size
+    assert_equal("pk.@size", 32 + 32 * k * (bitlen(_q - 1) - _d), pk.@size);;
+    assert_equal("sk.@size", 32 + 32 + 64 + 32 * ((l + k) * bitlen(2 * eta) + _d * k), sk.@size);;
 
-test_modulo_pm: TestCase;
-test_modulo_pm = (
-    make_table_test("test_modulo_pm",
-        [
-            (-151, 100, 49),
-            (-150, 100, 50),
-            (-149, 100, -49),
-            (149, 100, 49),
-            (150, 100, 50),
-            (151, 100, -49),
-        ],
-        |(v, m, expected)|
-        assert_equal("eq", expected, v.modulo_pm(m))
-    )
-);
-
-test_bitlen: TestCase;
-test_bitlen = (
-    make_table_test("test_bitlen",
-        [
-            (1, 1),
-            (2, 2),
-            (3, 2),
-            (4, 3),
-            (I64::maximum, 63),
-        ],
-        |(a, expected)|
-        assert_equal("eq", expected, bitlen(a))
-    )
+    let m_dash = Array::from_map(100, |i| i.u8);
+    let rnd = Array::from_map(32, |i| (2*i+234).u8);
+    let sig = ml_dsa_sign_internal(param, sk, m_dash, rnd);
+    emprintln("sig=" + sig.to_string_hex);;
+    let blen = 1 + bitlen(gamma1 - 1);
+    assert_equal("sig.@size", lambda / 4 + l * 32 * blen + omega + k, sig.@size);;
+    pure()
 );
 
 test_coeff_from_three_bytes: TestCase;
@@ -532,12 +555,13 @@ test_multiply_ntt = (
 
 main: IO () = (
     [
-        test_zq,
-        test_r,
-        test_rq,
         test_bitlen,
         test_modulo,
         test_modulo_pm,
+        test_zq,
+        test_r,
+        test_rq,
+        test_ml_dsa_keygen_sign_internal,
         test_coeff_from_three_bytes,
         test_coeff_from_half_byte,
         test_simple_bit_pack_unpack,

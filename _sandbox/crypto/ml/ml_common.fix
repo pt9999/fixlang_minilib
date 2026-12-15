@@ -112,7 +112,10 @@ trait [f: *->*] f: Map2 {
 }
 
 impl Array: Map2 {
-    map2 = |op, a, b| a.to_iter.zip(b.to_iter).map(op.uncurry).to_array;
+    map2 = |f, a, b| (
+        if a.@size != b.@size { undefined("size mismatch: " + (a.@size, b.@size).to_string) };
+        a.to_iter.zip(b.to_iter).map(f.uncurry).to_array
+    );
 }
 
 //----------------------------------------------------------
@@ -131,13 +134,14 @@ namespace Ra {
     make = |poly| Ra { poly: poly.ensure_size(_n) };
 }
 
-impl [a: Eq] Ra a: Eq { eq = |f, g| f.@poly == g.@poly; }
-impl [a: ToString] Ra a: ToString { to_string = |f| f.@poly.to_string; }
+impl [a: Eq] Ra a: Eq { eq = |a, b| a.@poly == b.@poly; }
+impl [a: ToString] Ra a: ToString { to_string = |a| a.@poly.to_string; }
 impl Ra: Functor { map = |f, a| Ra { poly: a.@poly.map(f) }; }
-impl Ra: Map2 { map2 = |op, a, b| Ra { poly: map2(op, a.@poly, b.@poly) }; }
+impl Ra: Map2 { map2 = |f, a, b| Ra { poly: map2(f, a.@poly, b.@poly) }; }
 impl [a: Zero] Ra a: Zero { zero = Ra::make $ []; }
-impl [a: Add]  Ra a: Add { add = |f, g| map2(add, f, g); }
-impl [a: Sub]  Ra a: Sub { sub = |f, g| map2(sub, f, g); }
+impl [a: Add]  Ra a: Add { add = |a, b| map2(add, a, b); }
+impl [a: Sub]  Ra a: Sub { sub = |a, b| map2(sub, a, b); }
+impl [a: Neg]  Ra a: Neg { neg = |a| map(neg, a); }
 
 impl Ra a: Indexable {
     type Index (Ra a) = I64;
@@ -188,12 +192,8 @@ mul_vec_vec = |u, v| (
     ).sum
 );
 
-add_vec: [a:Add] Vector a -> Vector a -> Vector a;
-add_vec = |u, v| (
-    map2(add, u, v)
-);
+add_vec: [a:Add] Vector a -> Vector a -> Vector a = |u, v| map2(add, u, v);
+sub_vec: [a:Sub] Vector a -> Vector a -> Vector a = |u, v| map2(sub, u, v);
+neg_vec: [a:Neg] Vector a -> Vector a = |v| map(neg, v);
+scalar_vec: [a:Mul] a -> Vector a -> Vector a = |c, v| map(mul(c), v);
 
-scalar_vec: [a:Mul] a -> Vector a -> Vector a;
-scalar_vec = |c, v| (
-    v.map(mul(c))
-);

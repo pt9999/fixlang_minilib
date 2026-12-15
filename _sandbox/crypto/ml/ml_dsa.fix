@@ -208,11 +208,11 @@ namespace Tq {
     make = |poly| Tq { poly: poly.ensure_size(_n) };
 }
 
+impl Tq: Eq { eq = |fh, gh| fh.@poly == gh.@poly; }
+impl Tq: ToString { to_string = |fh| fh.@poly.to_string; }
 impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
 impl Tq: Add { add = |fh, gh| Tq::make $ map2(add, fh.@poly, gh.@poly); }
-
-// not same as ML-KEM.
-impl Tq: Mul { mul = |fh, gh| multiply_ntt(fh, gh); }
+impl Tq: Mul { mul = |fh, gh| multiply_ntt(fh, gh); } // not same as ML-KEM.
 
 //-------------------------------------------
 // 3.7 Use of Symmetric Cryptography
@@ -233,8 +233,8 @@ hash_g_init = XOF::init(128);
 
 //-------------------------------------------
 // 6. Internal Functions
-
 /*
+
 // 6.1 ML-DSA Key Generation (Internal)
 ml_dsa_keygen_internal: MlDsaParam -> Array U8 -> (Array U8, Array U8);
 ml_dsa_keygen_internal = |param, xi| (
@@ -245,10 +245,12 @@ ml_dsa_keygen_internal = |param, xi| (
     let __K = temp.get_sub(32+64, 128);
     let ah = expand_a(param, rho);
     let (s1, s2) = expand_s(param, rho_dash);
-    let t = mul_mat_vec(ah, s1.map(ntt)).map(nttinv).add_vec(s2);
+    let t = mul_mat_vec(ah, s1.map(map(zq) >> ntt)).map(nttinv).add_vec(s2.map(zq));
     let (t1, t0) = map_power2_round(t);
-
-    undefined("not impl")
+    let pk = pk_encode(param, rho, t1);
+    let tr = hash_h(pk, 64);
+    let sk = sk_encode(param, rho, __K, tr, s1, s2, t0);
+    (pk, sk)
 );
 
 
@@ -284,6 +286,14 @@ ml_kem_decaps_internal = |param, dk, c| (
 
 //-------------------------------------------
 // 7.1 Conversion Between Data Types
+
+integer_to_bytes: I64 -> I64 -> Array U8;
+integer_to_bytes = |x, alpha| (
+    range(0, alpha).fold(
+        ([], x), |_, (y, x)|
+        (y.push_back((x % 256).u8), x / 256)
+    ).@0
+);
 
 coeff_from_three_bytes: U8 -> U8 -> U8 -> Option Zq;
 coeff_from_three_bytes = |b0, b1, b2| (
@@ -589,6 +599,43 @@ rej_bounded_poly = |param, rho| (
     Ra::make $ a
 );
 
+expand_a: MlDsaParam -> Array U8 -> Matrix Tq;
+expand_a = |param, rho| (
+    if rho.@size != 32 { undefined("invalid rho") };
+    let MlDsaParam { k, l, _ } = param;
+    Array::from_map(k, |r|
+        Array::from_map(l, |s|
+            let rho_dash = rho.push_back(s.u8).push_back(r.u8);
+            rej_ntt_poly(rho_dash)
+        )
+    )
+);
+
+expand_s: MlDsaParam -> Array U8 -> (Vector R, Vector R);
+expand_s = |param, rho| (
+    if rho.@size != 64 { undefined("invalid rho") };
+    let MlDsaParam { k, l, _ } = param;
+    let s1 = Array::from_map(l, |r|
+        rej_bounded_poly(param, rho.append(integer_to_bytes(r, 2)))
+    );
+    let s2 = Array::from_map(k, |r|
+        rej_bounded_poly(param, rho.append(integer_to_bytes(r + l, 2)))
+    );
+    (s1, s2)
+);
+
+expand_mask: MlDsaParam -> Array U8 -> I64 -> Vector R;
+expand_mask = |param, rho, mu| (
+    if rho.@size != 64 { undefined("invalid rho") };
+    let MlDsaParam { l, gamma1, _ } = param;
+    let c = 1 + bitlen(gamma1 - 1);
+    Array::from_map(l, |r|
+        let rho_dash = rho.append(integer_to_bytes(mu + r, 2));
+        let v = hash_h(rho_dash, 32 * c);
+        bit_unpack(v, gamma1 - 1, gamma1)
+    )
+);
+
 // 7.4 High-Order and Low-Order Bits and Hints
 
 power2_round: Zq -> (I64, I64);
@@ -645,7 +692,7 @@ make_hint = |param, z, r| (
 
 map_make_hint: MlDsaParam -> Array Zq -> Array Zq -> Array Z2;
 map_make_hint = |param, z, r| (
-    zip_array(z, r).map(make_hint(param).uncurry)
+    map2(make_hint(param), z, r)
 );
 
 use_hint: MlDsaParam -> Z2 -> Zq -> I64;
@@ -660,7 +707,7 @@ use_hint = |param, h, r| (
 
 map_use_hint: MlDsaParam -> Array Z2 -> Array Zq -> Array I64;
 map_use_hint = |param, h, r| (
-    zip_array(h, r).map(use_hint(param).uncurry)
+    map2(use_hint(param), h, r)
 );
 
 //-------------------------------------------

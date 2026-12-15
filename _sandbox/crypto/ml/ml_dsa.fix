@@ -503,6 +503,44 @@ sig_decode = |param, sig| (
     pure $ (c_tilde, z, h)
 );
 
+w1_encode: MlDsaParam -> Vector RI -> Array U8;
+w1_encode = |param, w1| (
+    let MlDsaParam { k, gamma2, _ } = param;
+    if w1.@size != k { undefined("invalid w1") };
+    range(0, k).fold(
+        [], |i, w|
+        let b = (_q - 1) / (2 * gamma2) - 1;
+        w.append(simple_bit_pack(w1.@(i), b))
+    )
+);
+
+// 7.3 Pseudorandom Sampling
+
+sample_in_ball: MlDsaParam -> Array U8 -> RI;
+sample_in_ball = |param, rho| (
+    let MlDsaParam { lambda, tau, _ } = param;
+    if rho.@size != lambda/4 { undefined("invalid rho") };
+    let c = Array::fill(256, 0);
+    let ctx = hash_h_init;
+    let ctx = ctx.absorb(rho);
+    let (ctx, s) = ctx.squeeze(8);
+    let h: BitString = s.from_bytes.as_ok;
+    let (ctx, c) = range(256 - tau, 256).fold(
+        (ctx, c), |i, (ctx, c)|
+        let (ctx, j) = loop(
+            ctx, |ctx|
+            let (ctx, j) = ctx.squeeze(1).map(|j| j.@(0).i64);
+            if j <= i { break $ (ctx, j) };
+            continue $ ctx
+        );
+        let c = c.set(i, c.@(j));
+        let b = h[i + tau - 256].iget;
+        let c = c.set(j, if b { -1 } else { 1 });
+        (ctx, c)
+    );
+    R::make $ c
+);
+
 // 7.4 High-Order and Low-Order Bits and Hints
 
 power2_round: Zq -> (I64, I64);

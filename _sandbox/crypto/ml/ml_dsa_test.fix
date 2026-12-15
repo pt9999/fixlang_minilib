@@ -270,6 +270,41 @@ test_sig_encode_decode = (
     pure()
 );
 
+test_w1_encode: TestCase;
+test_w1_encode = (
+    make_test("test_w1_encode") $ |_|
+    let k = 3;
+    let gamma2 = (_q - 1) / 88;
+    let param = ml_dsa_44.set_k(k).set_gamma2(gamma2);
+    let b = (_q - 1) / (2 * gamma2) - 1;
+    let w1: Vector RI = Array::from_map(k, |i|
+        R::make $ Array::from_map(256, |j| if (i+j) % 2 == 0 { 0 } else { b })
+    );
+    let w = w1_encode(param, w1);
+    let dec = (w, 0);
+    let (dec, w1_2) = dec._read_vec(32 * bitlen(b), k, |v| simple_bit_unpack(v, b));
+    assert_equal("w1", w1, w1_2)
+);
+
+test_sample_in_ball: TestCase;
+test_sample_in_ball = (
+    make_test("test_sample_in_ball") $ |_|
+    let tau = 50;
+    let lambda = 64;
+    let param = ml_dsa_44.set_tau(tau).set_lambda(lambda);
+    let rho = Array::from_map(lambda/4, |i| (3*i+1).u8);
+    let c = sample_in_ball(param, rho);
+    let non_zeros = c.@poly.to_iter.filter(|x| x != 0).to_array;
+    assert_equal("size", tau, non_zeros.@size);;
+    let ones = non_zeros.to_iter.filter(|x| x == 1).get_size;
+    let minus_ones = non_zeros.to_iter.filter(|x| x == -1).get_size;
+    //emprintln("ones, minus_ones="+(ones, minus_ones).to_string);;
+    assert_equal("1 + -1", tau, ones + minus_ones);;
+    assert_true("1", tau * 4 / 10 <= ones);;            // in high probability
+    assert_true("-1", tau * 4 / 10 <= minus_ones);;      // in high probability
+    pure()
+);
+
 test_power2_round: TestCase;
 test_power2_round = (
     make_table_test("test_power2_round",
@@ -425,6 +460,8 @@ main: IO () = (
         test_pk_encode_decode,
         test_sk_encode_decode,
         test_sig_encode_decode,
+        test_w1_encode,
+        test_sample_in_ball,
         test_power2_round,
         test_decompose_high_low_bits,
         test_make_hint,

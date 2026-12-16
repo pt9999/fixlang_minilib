@@ -12,6 +12,7 @@ import Minilib.Common.Common;
 import Minilib.Math.Ring;
 import Minilib.Monad.Random;
 import Minilib.Monad.Error;
+import Minilib.Text.Hex;
 
 //-------------------------------------------
 // 4. Parameter Sets
@@ -229,6 +230,7 @@ impl Tq: Eq { eq = |fh, gh| fh.@poly == gh.@poly; }
 impl Tq: ToString { to_string = |fh| fh.@poly.to_string; }
 impl Tq: Zero { zero = Tq::make $ [].ensure_size(_n); }
 impl Tq: Add { add = |fh, gh| Tq::make $ map2(add, fh.@poly, gh.@poly); }
+impl Tq: Sub { sub = |fh, gh| Tq::make $ map2(sub, fh.@poly, gh.@poly); }
 impl Tq: Mul { mul = |fh, gh| multiply_ntt(fh, gh); } // not same as ML-KEM.
 
 //-------------------------------------------
@@ -304,15 +306,15 @@ ml_dsa_sign_internal = |param, sk, m_dash, rnd| (
         let state = state[^c_tilde].iset(c_tilde);
         let c: Rq = sample_in_ball(param, c_tilde).to_Rq;
         let ch: Tq = ntt(c);
-        let cs1: Vector Rq = s1h.map(mul(ch)).map(nttinv);
-        let cs2: Vector Rq = s2h.map(mul(ch)).map(nttinv);
+        let cs1: Vector Rq = map(nttinv, scalar_vec(ch, s1h));
+        let cs2: Vector Rq = map(nttinv, scalar_vec(ch, s2h));
         let z: Vector Rq = add_vec(y, cs1);
         let state = state[^z].iset(some(z));
         let r0 = map_low_bits(param, sub_vec(w, cs2));
         let state = if z.inf_norm >= gamma1 - beta || r0.inf_norm >= gamma2 - beta {
             state.set_z(none()).set_h(none())
         } else {
-            let ct0: Vector Rq = t0h.map(mul(ch)).map(nttinv);
+            let ct0: Vector Rq = map(nttinv, scalar_vec(ch, t0h));
             let h: Vector R2 = map_make_hint(param, neg_vec(ct0), add_vec(sub_vec(w, cs2), ct0));
             if ct0.inf_norm >= gamma2 || number_of_ones_in_hint(h) > omega {
                 state.set_z(none()).set_h(none())
@@ -336,6 +338,29 @@ type _SignState = unbox struct {
     h: Option (Vector R2),
     kappa: I64
 };
+
+// 6.3 ML-DSA Verifying (Internal)
+
+ml_dsa_verify_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Result ErrMsg ();
+ml_dsa_verify_internal = |param, pk, m_dash, sig| (
+    // size of pk and sig are checked in pk_decode and sig_decode
+    let MlDsaParam { lambda, gamma1, beta, _ } = param;
+    let (rho: Array U8, t1: Vector R) = pk_decode(param, pk);
+    let (c_tilde: Array U8, z: Vector R, h: Vector R2) = *sig_decode(param, sig);
+    let ah: Matrix Tq = expand_a(param, rho);
+    let tr: Array U8 = hash_h(pk, 64);
+    let mu: Array U8 = hash_h(tr.append(m_dash), 64);     // TODO: m_dash can be BitString?
+    let c: Rq = sample_in_ball(param, c_tilde).to_Rq;
+    let ah_zh: Vector Tq = mul_mat_vec(ah, map(ntt, z.map(to_Rq)));
+    let t1d: Vector R = t1.map(map(mul(1.shift_left(_d))));  // t1 * 2^d
+    let ch_t1dh: Vector Tq = scalar_vec(ntt(c), map(ntt, t1.map(to_Rq)));
+    let w_dash_approx: Vector Rq = map(nttinv, sub_vec(ah_zh, ch_t1dh));
+    let w1_dash: Vector R = map_use_hint(param, h, w_dash_approx);
+    let c_tilde_dash = hash_h(mu.append(w1_encode(param, w1_dash)), lambda / 4);
+    if z.inf_norm >= gamma1 - beta { err $ "z is too large" };
+    if c_tilde != c_tilde_dash { err $ "signature unmatch" };
+    ok()
+);
 
 //-------------------------------------------
 // 7. Auxiliary Functions
@@ -766,9 +791,9 @@ use_hint = |param, h, r| (
     r1
 );
 
-map_use_hint: MlDsaParam -> Array Z2 -> Array Zq -> Array I64;
+map_use_hint: MlDsaParam -> Vector R2 -> Vector Rq -> Vector R;
 map_use_hint = |param, h, r| (
-    map2(use_hint(param), h, r)
+    map2(map2(use_hint(param)), h, r)
 );
 
 //-------------------------------------------

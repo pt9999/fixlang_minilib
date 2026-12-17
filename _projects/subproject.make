@@ -25,8 +25,8 @@ test: test-fix test-document
 
 test-fix:
 	fix check
-	fix test -O basic $(TEST_OPTS)
-	fix test -O max $(TEST_OPTS)
+	fix test --show-output -O basic $(TEST_OPTS)
+	fix test --show-output -O max $(TEST_OPTS)
 
 test-document:
 	fix deps update

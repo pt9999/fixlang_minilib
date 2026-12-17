@@ -9,6 +9,8 @@
 // $ wget -O ML-DSA-sigGen-FIPS204-tr1.json https://raw.githubusercontent.com/usnistgov/ACVP-Server/refs/heads/master/gen-val/json-files/ML-DSA-sigGen-FIPS204-tr1/internalProjection.json
 // $ wget -O ML-DSA-sigVer-FIPS204.json https://raw.githubusercontent.com/usnistgov/ACVP-Server/refs/heads/master/gen-val/json-files/ML-DSA-sigVer-FIPS204/internalProjection.json
 // ```
+// JSONファイルの形式の詳細は以下のページを参照。
+// - https://pages.nist.gov/ACVP/draft-celi-acvp-ml-dsa.html
 module Main;
 
 import Minilib.Crypto.Cipher.Ml.MlDsa;
@@ -80,6 +82,11 @@ get_param = |parameter_set| (
     else { error("unknown parameter set: " + parameter_set) }
 );
 
+optional: [m: MonadError, m: Functor] Bool -> m a -> m (Option a);
+optional = |cond, ma| (
+    if cond { ma.map(some) } else { pure $ none() }
+);
+
 run: Lazy a -> a;
 run = |f| f();
 
@@ -144,20 +151,39 @@ test_ml_dsa_sign_internal = |_| (
 testbody_ml_dsa_sign_internal: Json -> Json -> String -> TestCase;
 testbody_ml_dsa_sign_internal = |test_group, test, test_name| (
     make_test(test_name) $ |_|
+    let test_type = *test_group.get_string("testType");
     let parameter_set = *test_group.get_string("parameterSet");
-    let param = *get_param(parameter_set);
+    let key_format = *test_group.get_string("keyFormat");
+    let deterministic = *test_group.get_bool("deterministic");
     let signature_interface = *test_group.get_string("signatureInterface");
-    let message = *test.get_bytes("message");
-    let pk = *test.get_bytes("pk");
-    let sk = *test.get_bytes("sk");
-    let seed = *test.get_bytes("seed");
+    let pre_hash = *test_group.get_string("preHash");
+    let external_mu = *test_group.get_bool("externalMu");
+
+    if pre_hash != "pure" { error("currently not supported preHash") };
+
+    let param = *get_param(parameter_set);
+
+    let message: Option (Array U8) = *optional(signature_interface != "internal" || external_mu == false, test.get_bytes("message"));
+    let mu: Option (Array U8) = *optional(external_mu == true,  test.get_bytes("mu"));
+    //let pk: Option (Array U8) = *test.get_bytes("pk");
+    let sk: Option (Array U8) = *optional(test_type == "AFT" && key_format == "expanded", test.get_bytes("sk"));
+    let seed: Option (Array U8) = *optional(test_type == "AFT" && key_format == "seed", test.get_bytes("seed"));
+    let rnd: Option (Array U8) = *optional(test_type == "AFT" && deterministic == false, test.get_bytes("rnd"));
+    let context: Option (Array U8) = *optional(signature_interface == "external", test.get_bytes("context"));
+    let hash_alg: Option String = *optional(pre_hash == "preHash", test.get_string("hashAlg"));
     let signature_expected = *test.get_bytes("signature");
 
-    let message = *if signature_interface == "external" {
-        let context = *test.get_bytes("context");
+    let sk: Array U8 = *if key_format == "expanded" { pure $ sk.as_some } else {
+        let (pk, sk) = ml_dsa_keygen_internal(param, seed.as_some);
+        pure $ sk
+    };
+    let mu = *if message.is_some {
+        let message = message.as_some;
+        let context = context.as_some_or([]);
         pure $ [0_U8].push_back(context.@size.u8).append(context).append(message)
-    } else { pure $ message };
-    let signature = ml_dsa_sign_internal(param, sk, message, seed);
+    } else { pure $ mu.as_some };
+    let rnd = rnd.as_some_or(Array::fill(32, 0_U8));
+    let signature = ml_dsa_sign_internal(param, sk, mu, rnd);
     emprintln("sigexp: " + signature_expected.to_string_hex.get_sub(0, 100));;
     emprintln("sig   : " + signature.to_string_hex.get_sub(0, 100));;
     assert_equal("signature", signature_expected.to_string_hex, signature.to_string_hex);;

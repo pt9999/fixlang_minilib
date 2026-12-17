@@ -88,18 +88,28 @@ ml_dsa_sign: [m: MonadRandom, m: MonadError] MlDsaParam -> Array U8 -> Array U8 
 ml_dsa_sign = |param, sk, message, ctx| (
     if ctx.@size > 255 { error("ctx too large") };
     let rnd = *random_bytes(32);
-    let m_dash = [0_U8].push_back(ctx.@size.u8).append(ctx).append(message);
-    pure $ ml_dsa_sign_internal(param, sk, m_dash, rnd, none())
+    let __M_prime = [0_U8].push_back(ctx.@size.u8).append(ctx).append(message);
+    pure $ ml_dsa_sign_internal(param, sk, __M_prime, rnd, none())
 );
 
 // 5.3 ML-DSA Verifying
 
 // ML-DSA Verifying: Verifies a signature for a message.
+//
+// # Parameters
+// - `param`: the ML-DSA parameter sets
+// - `pk`: the public key
+// - `message`: the message
+// - `sig`: the signature
+// - `ctx`: the context string (a byte string of 255 or fewer bytes)
+//
+// # Returns
+// - Returns `()` if the verification succeeded, or raises an error if the verification failed.
 ml_dsa_verify: [m: MonadError] MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Array U8 -> m ();
 ml_dsa_verify = |param, pk, message, sig, ctx| (
     if ctx.@size > 255 { error("ctx too large") };
-    let m_dash = [0_U8].push_back(ctx.@size.u8).append(ctx).append(message);
-    ml_dsa_verify_internal(param, pk, m_dash, sig, none()).lift_result
+    let __M_prime = [0_U8].push_back(ctx.@size.u8).append(ctx).append(message);
+    ml_dsa_verify_internal(param, pk, __M_prime, sig, none()).lift_result
 );
 
 // -------------------------------------------------------------
@@ -215,18 +225,26 @@ hash_g_init = XOF::init(128);
 // 6. Internal Functions
 
 // 6.1 ML-DSA Key Generation (Internal)
+//
+// # Parameters
+// - `param`: the ML-DSA parameter sets
+// - `xi`: the seed
+//
+// # Returns
+// - `pk`: a public key
+// - `sk`: a private key
 ml_dsa_keygen_internal: MlDsaParam -> Array U8 -> (Array U8, Array U8);
 ml_dsa_keygen_internal = |param, xi| (
     if xi.@size != 32 { undefined("invalid xi") };
     let MlDsaParam { k, l, _ } = param;
     let temp = hash_h(xi.push_back(k.u8).push_back(l.u8), 128);
     let rho = temp.get_sub(0, 32);
-    let rho_dash = temp.get_sub(32, 32+64);
+    let rho_prime = temp.get_sub(32, 32+64);
     let __K = temp.get_sub(32+64, 128);
-    let ah = expand_a(param, rho);
-    let (s1, s2) = expand_s(param, rho_dash);
+    let __Ah = expand_a(param, rho);
+    let (s1, s2) = expand_s(param, rho_prime);
     let s1h: Vector Tq = s1.map(to_Rq).map(ntt);
-    let a_s1: Vector Rq = mul_mat_vec(ah, s1h).map(nttinv);
+    let a_s1: Vector Rq = mul_mat_vec(__Ah, s1h).map(nttinv);
     let t: Vector Rq = a_s1.add_vec(s2.map(to_Rq));
     let (t1: Vector R, t0: Vector R) = map_power2_round(t);
     let pk = pk_encode(param, rho, t1);
@@ -236,22 +254,34 @@ ml_dsa_keygen_internal = |param, xi| (
 );
 
 // 6.2 ML-DSA Signing (Internal)
-// TODO: m_dash can be BitString?
+//
+// # Parameters
+// - `param`: the ML-DSA parameter sets
+// - `sk`: the private key
+// - `__M_prime`: the formatted message
+// - `rnd`: per message randomness or dummy variable
+// - `external_mu`: used for testing only. see ml_dsa_verify.fix
+//
+// # Returns
+// - `sig`: a signature
+//
+// # TODO
+// - `__M_prime` may be changed to `BitString` in the future
 ml_dsa_sign_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Option (Array U8) -> Array U8;
-ml_dsa_sign_internal = |param, sk, m_dash, rnd, external_mu| (
+ml_dsa_sign_internal = |param, sk, __M_prime, rnd, external_mu| (
     // size of sk is checked in sk_decode
-    if rnd.@size != 32 { undefined("invalid xi") };
+    if rnd.@size != 32 { undefined("invalid rnd") };
     let MlDsaParam { k, l, lambda, gamma1, gamma2, beta, omega, _ } = param;
     let (rho, __K, tr, s1, s2, t0) = sk_decode(param, sk);
     let s1h: Vector Tq = s1.map(to_Rq).map(ntt);
     let s2h: Vector Tq = s2.map(to_Rq).map(ntt);
     let t0h: Vector Tq = t0.map(to_Rq).map(ntt);
-    let ah: Matrix Tq = expand_a(param, rho);
-    let mu: Array U8 = match external_mu {  // external_mu is for testing only
-        none() => hash_h(tr.append(m_dash), 64),     // TODO: m_dash can be BitString?
+    let __Ah: Matrix Tq = expand_a(param, rho);
+    let mu: Array U8 = match external_mu {
+        none() => hash_h(tr.append(__M_prime), 64),
         some(v) => v
     };
-    let rho_dash2: Array U8 = hash_h(__K.append(rnd).append(mu), 64);
+    let rho_prime2: Array U8 = hash_h(__K.append(rnd).append(mu), 64);
     let state = _SignState {
         c_tilde: [],
         z: none(),
@@ -263,12 +293,11 @@ ml_dsa_sign_internal = |param, sk, m_dash, rnd, external_mu| (
         if state.@z.is_some && state.@h.is_some {
             break $ state
         };
-        let y: Vector Rq = expand_mask(param, rho_dash2, state.@kappa).map(to_Rq);
-        let wh: Vector Tq = mul_mat_vec(ah, y.map(ntt));
+        let y: Vector Rq = expand_mask(param, rho_prime2, state.@kappa).map(to_Rq);
+        let wh: Vector Tq = mul_mat_vec(__Ah, y.map(ntt));
         let w: Vector Rq = wh.map(nttinv);
         let w1: Vector R = map_high_bits(param, w);
         let c_tilde: Array U8 = hash_h(mu.append(w1_encode(param, w1)), lambda / 4);
-        //eval debug_eprintln("c_tilde=" + c_tilde.to_string_hex);
         let state = state[^c_tilde].iset(c_tilde);
         let c: Rq = sample_in_ball(param, c_tilde).to_Rq;
         let ch: Tq = ntt(c);
@@ -315,43 +344,46 @@ type _SignState = unbox struct {
 };
 
 // 6.3 ML-DSA Verifying (Internal)
-
+//
+// # Parameters
+// - `param`: the ML-DSA parameter sets
+// - `pk`: the public key
+// - `__M_prime`: the formatted message
+// - `sig`: the signature
+// - `external_mu`: used for testing only. see ml_dsa_verify.fix
+//
+// # Returns
+// - Returns `()` if the verification succeeded, or raises an error if the verification failed.
+//
+// # TODO
+// - `__M_prime` may be changed to `BitString` in the future
 ml_dsa_verify_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Option (Array U8) -> Result ErrMsg ();
-ml_dsa_verify_internal = |param, pk, m_dash, sig, external_mu| (
+ml_dsa_verify_internal = |param, pk, __M_prime, sig, external_mu| (
     // size of pk and sig are checked in pk_decode and sig_decode
     let MlDsaParam { lambda, gamma1, beta, _ } = param;
     let (rho: Array U8, t1: Vector R) = pk_decode(param, pk);
     //eval debug_eprintln("t1="+t1.to_string);
     let (c_tilde: Array U8, z: Vector R, h: Vector R2) = *sig_decode(param, sig);
-    let ah: Matrix Tq = expand_a(param, rho);
+    let __Ah: Matrix Tq = expand_a(param, rho);
     let tr: Array U8 = hash_h(pk, 64);
-    let mu: Array U8 = match external_mu {      // external_mu is for testing only
-        none() => hash_h(tr.append(m_dash), 64),     // TODO: m_dash can be BitString?
+    let mu: Array U8 = match external_mu {
+        none() => hash_h(tr.append(__M_prime), 64),
         some(v) => v
     };
     let c: Rq = sample_in_ball(param, c_tilde).to_Rq;
-    //eval debug_eprintln("c="+c.to_string);
     let ch = ntt(c);
-    //eval debug_eprintln("ch="+ch.to_string);
 
-    let ah_zh: Vector Tq = mul_mat_vec(ah, map(ntt, z.map(to_Rq)));
-    //eval debug_eprintln("ah_zh="+ah_zh.to_string);
+    let __Ah_zh: Vector Tq = mul_mat_vec(__Ah, map(ntt, z.map(to_Rq)));
     let t1d: Vector Rq = t1.map(to_Rq).map(map(mul(zq(1.shift_left(_d)))));  // t1 * 2^d
-    //eval debug_eprintln("t1d="+t1d.to_string);
     let t1dh: Vector Tq = map(ntt, t1d);
-    //eval debug_eprintln("t1dh="+t1dh.to_string);
-    //let ch_t1dh: Vector Tq = scalar_vec(ntt(c), map(ntt, t1.map(to_Rq)));
     let ch_t1dh: Vector Tq = scalar_vec(ch, t1dh);
-    //eval debug_eprintln("ch_t1dh="+ch_t1dh.to_string);
-    let w_dash_approx: Vector Rq = map(nttinv, sub_vec(ah_zh, ch_t1dh));
-    //eval debug_eprintln("w_dash_approx="+w_dash_approx.to_string);
-    let w1_dash: Vector R = map_use_hint(param, h, w_dash_approx);
-    //eval debug_eprintln("w1_dash="+w1_dash.to_string);
-    let c_tilde_dash = hash_h(mu.append(w1_encode(param, w1_dash)), lambda / 4);
+    let w_prime_approx: Vector Rq = map(nttinv, sub_vec(__Ah_zh, ch_t1dh));
+    let w1_prime: Vector R = map_use_hint(param, h, w_prime_approx);
+    let c_tilde_prime = hash_h(mu.append(w1_encode(param, w1_prime)), lambda / 4);
     if z.inf_norm >= gamma1 - beta { err $ "z is too large" };
-    if c_tilde != c_tilde_dash { err $ "signature unmatch: "
+    if c_tilde != c_tilde_prime { err $ "signature unmatch: "
         + c_tilde.to_string_hex.get_sub(0, 32) + ", "
-        + c_tilde_dash.to_string_hex.get_sub(0, 32) };
+        + c_tilde_prime.to_string_hex.get_sub(0, 32) };
     ok()
 );
 
@@ -679,8 +711,8 @@ expand_a = |param, rho| (
     let MlDsaParam { k, l, _ } = param;
     Array::from_map(k, |r|
         Array::from_map(l, |s|
-            let rho_dash = rho.push_back(s.u8).push_back(r.u8);
-            rej_ntt_poly(rho_dash)
+            let rho_prime = rho.push_back(s.u8).push_back(r.u8);
+            rej_ntt_poly(rho_prime)
         )
     )
 );
@@ -704,8 +736,8 @@ expand_mask = |param, rho, mu| (
     let MlDsaParam { l, gamma1, _ } = param;
     let c = 1 + bitlen(gamma1 - 1);
     Array::from_map(l, |r|
-        let rho_dash = rho.append(integer_to_bytes(mu + r, 2));
-        let v = hash_h(rho_dash, 32 * c);
+        let rho_prime = rho.append(integer_to_bytes(mu + r, 2));
+        let v = hash_h(rho_prime, 32 * c);
         bit_unpack(v, gamma1 - 1, gamma1)
     )
 );

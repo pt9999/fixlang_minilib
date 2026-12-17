@@ -65,25 +65,32 @@ namespace MontScheme {
     // Multiplies with `r`.
     mul_R: MontScheme -> BigInt -> BigInt;
     mul_R = |s, a| (
-        BigInt::make(a.@sign, Array::fill(s.@r_digits, 0_U32).append(a.@nat))
+        _make_BigInt(a.@sign, Array::fill(s.@r_digits, 0_U32).append(a.@nat))
     );
 
     // Modulo with `r`.
     mod_R: MontScheme -> BigInt -> BigInt;
     mod_R = |s, a| (
-        BigInt::make(a.@sign, a.@nat.truncate(s.@r_digits))
+        _make_BigInt(a.@sign, a.@nat.truncate(s.@r_digits))
     );
 
     // Divides with `r`.
     div_R: MontScheme -> BigInt -> BigInt;
     div_R = |s, a| (
-        BigInt::make(a.@sign, a.@nat.get_sub(s.@r_digits, a.@nat.@size))
+        _make_BigInt(a.@sign, a.@nat.get_sub(s.@r_digits, a.@nat.@size))
+    );
+
+    _make_BigInt: I64 -> Array U32 -> BigInt;
+    _make_BigInt = |sign, nat| (
+        // `r` arithmetic sometimes creates empty array
+        let nat = if nat.@size == 0 { BigNat::_zero } else { nat };
+        BigInt::make(sign, nat)
     );
 
     //REDC algorithm
     reduce: MontScheme -> BigInt -> BigInt;
     reduce = |s, aR| (
-        let MontScheme { n:n, ndash:ndash } = s;
+        let MontScheme { n, ndash, _ } = s;
         //assert_lazy(|_| "aR out of range", zero <= aR && aR < one.mul_R(s) * n) $ |_|
         let m: BigInt = (aR.mod_R(s) * ndash).mod_R(s);
         let a: BigInt = (aR + m * n).div_R(s);
@@ -110,10 +117,10 @@ impl Mont: ToString {
 
 namespace Mont {
     // `Mont::from_BigInt(a,s)` creates a Montgomery form from a big integer `a` and a Montgomery scheme `s`.
-    // `a` must be in the range of `0 <= a && a < n`.
     from_BigInt: BigInt -> MontScheme -> Mont;
     from_BigInt = |a, s| (
-        assert_lazy(|_| "a out of range: " + a.to_string, zero <= a && a < s.@n) $ |_|
+        let a = a % s.@n;
+        let a = if a.is_negative { a + s.@n } else { a };
         let aR = (a * s.@r2_mod_n).reduce(s);
         Mont { aR: aR, s: s }
     );
@@ -121,21 +128,29 @@ namespace Mont {
     // Converts a Montgomery form to an integer.
     to_BigInt: Mont -> BigInt;
     to_BigInt = |mont| (
-        let Mont { aR: aR, s: s } = mont;
+        let Mont { aR, s, _ } = mont;
         aR.reduce(s)
     );
 
     // Calculates the productive inverse.
     _inverse: Mont -> Mont;
     _inverse = |mont| (
-        let Mont { aR: aR, s: s } = mont;
-        let MontScheme { n:n, r3_mod_n:r3_mod_n } = s;
+        let Mont { aR, s, _ } = mont;
+        let MontScheme { n, r3_mod_n, _ } = s;
         let (aRinv, y, d) = extended_euclid(aR, n);
         assert_lazy(|_| "aR and N are not coprime", d == one) $ |_|
         // aR * aRinv = 1 mod n
         let aRinv = if aRinv.is_negative { aRinv + n } else { aRinv };
         let inv_aR = (aRinv * r3_mod_n).reduce(s);
         Mont { aR: inv_aR, s: s }
+    );
+}
+
+
+impl Mont: Eq {
+    eq = |m1, m2| (
+        // NOTE @s is not checked
+        m1.@aR == m2.@aR
     );
 }
 
@@ -154,6 +169,14 @@ impl Mont: Sub {
         let s = m1.@s;
         let aR = m1.@aR - m2.@aR;
         let aR = if aR.is_negative { aR + s.@n } else { aR };
+        Mont { aR: aR, s: s }
+    );
+}
+
+impl Mont: Neg {
+    neg = |m| (
+        let s = m.@s;
+        let aR = s.@n - m.@aR;
         Mont { aR: aR, s: s }
     );
 }
@@ -188,16 +211,22 @@ impl Montgomery: ToString {
 }
 
 namespace Montgomery {
+    // Converts a big integer and a Montgomery scheme to a Montgomery form.
+    make: BigInt -> MontScheme -> Montgomery;
+    make = |a, s| (
+        mont $ Mont::from_BigInt(a, s)
+    );
+
     // Converts `I64` to a non-Montgomery form.
     from_I64: I64 -> Montgomery;
     from_I64 = |i64val| (
         no_mont $ BigInt::from_I64(i64val)
     );
 
-    // Converts a big integer to a Montgomery form.
-    from_BigInt: BigInt -> MontScheme -> Montgomery;
-    from_BigInt = |a, s| (
-        mont $ Mont::from_BigInt(a, s)
+    // Converts a big integer to a non-Montgomery form.
+    from_BigInt: BigInt -> Montgomery;
+    from_BigInt = |a| (
+        no_mont $ a
     );
 
     // Converts a (non-)Montgomery form to a big integer.
@@ -208,6 +237,20 @@ namespace Montgomery {
             mont(m) => m.to_BigInt
         }
     );
+
+    // Returns the modulus in a Montgomery form.
+    // Returns zero for a non-Montgomery form.
+    get_modulus: Montgomery -> BigInt;
+    get_modulus = |m| (
+        match m {
+            no_mont(a) => zero,
+            mont(m) => m.@s.@n
+        }
+    );
+
+    // Does nothing (backword compatibility)
+    nonneg: Montgomery -> Montgomery;
+    nonneg = |m| m;
 
     // Maps two-argument operations for `BigInt` and `Mont` into a two-argument operation of `Montgomery`.
     _map_op2: (BigInt -> BigInt -> BigInt) -> (Mont -> Mont -> Mont) -> (Montgomery -> Montgomery -> Montgomery);
@@ -241,3 +284,36 @@ impl Montgomery: Mul {
 impl Montgomery: Div {
     div = _map_op2(div, div);
 }
+
+impl Montgomery: Eq {
+    eq = |a, b| (
+        match a {
+            no_mont(a) => match b {
+                no_mont(b) => a == b,
+                mont(b) => from_BigInt(a, b.@s) == b,
+            },
+            mont(a) => match b {
+                no_mont(b) => a == from_BigInt(b, a.@s),
+                mont(b) => a == b
+            }
+        }
+    );
+}
+
+impl Montgomery: Neg {
+    neg = |a| (
+        match a {
+            no_mont(a) => no_mont(-a),
+            mont(a) => mont(-a),
+        }
+    );
+}
+
+impl Montgomery: Zero {
+    zero = from_BigInt(zero);
+}
+
+impl Montgomery: One {
+    one = from_BigInt(one);
+}
+

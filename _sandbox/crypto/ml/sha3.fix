@@ -207,33 +207,49 @@ namespace Lane {
 }
 
 type State = unbox struct {
-    data: Array (Array Lane),
+    lanes: Array Lane,
+    next_lanes: Array Lane,
+    c: Array U64,
+    d: Array U64,
     param: Param,
 };
 
 namespace State {
+    get_lane: I64 -> I64 -> State -> Lane;
+    get_lane = |x, y, s| s.@lanes.@(5 * y + x);
+
+    set_lane: I64 -> I64 -> Lane -> State -> State;
+    set_lane = |x, y, v, s| s.mod_lanes(set(5 * y + x, v));
+
+    mod_lane: I64 -> I64 -> (Lane -> Lane) -> State -> State;
+    mod_lane = |x, y, f, s| s.mod_lanes(mod(5 * y + x, f));
+
+    set_next: I64 -> I64 -> Lane -> State -> State;
+    set_next = |x, y, v, s| s.mod_next_lanes(set(5 * y + x, v));
+
+    swap_lanes: State -> State;
+    swap_lanes = |s| (
+        s.set_lanes(s.@next_lanes).set_next_lanes(s.@lanes)
+    );
+
     zeros: Param -> State;
     zeros = |param| State {
-        data: Array::fill(5, Array::fill(5, Lane::zeros)),
+        lanes: Array::fill(25, Lane::zeros),
+        next_lanes: Array::fill(25, Lane::zeros),
+        c: Array::fill(5, 0_U64),
+        d: Array::fill(5, 0_U64),
         param: param
     };
 
     from_bit_string: Param -> BitString -> State;
-    from_bit_string = |param, s| (
+    from_bit_string = |param, str| (
         let a = State::zeros(param);
         let w = param.@w;
         range(0, 5).product(range(0, 5)).fold(
             a, |(x, y), a|
-            /*
-            let lane = range(0, w).fold(
-                Lane::zeros, |z, lane|
-                if !s.get(w*(5*y+x)+z) { lane };
-                lane.set(z, true)
-            );
-            */
             let begin = w*(5*y+x);
-            let lane = s.get_sub_U64(begin, begin + w);
-            a[x][y].iset(lane)
+            let lane = str.get_sub_U64(begin, begin + w);
+            a.set_lane(x, y, lane)
         )
     );
 
@@ -245,17 +261,11 @@ namespace State {
             s, |y, s|
             range(0, 5).fold(
                 s, |x, s|
-                let lane = a[x][y].iget;
+                let lane = a.get_lane(x, y);
                 s.append_U64(lane, w)
             )
         )
     );
-}
-
-impl State: Indexable {
-    type Index State = I64;
-    type Elem State = Array Lane;
-    act_at_index = |i, f, state| state.act_data(act(i, f));
 }
 
 //-------------------------------------
@@ -264,20 +274,25 @@ impl State: Indexable {
 // 3.2.1 Specification of θ
 theta: State -> State;
 theta = |a| (
-    let c = Array::from_map(5, |x|
-        range(0, 5).map(|y|
-            a[x][y].iget
-        ).fold(0_U64, bit_xor)
+    // use a.@c and a.@d as temporary arrays
+    let a = range(0, 5).fold(
+        a, |x, a|
+        let v = range(0, 5).map(|y|
+            a.get_lane(x,y)
+        ).fold(0_U64, bit_xor);
+        a.mod_c(set(x, v))
     );
-    let d = Array::from_map(5, |x|
-        let c1 = c.@((x+4)%5);      // x-1 mod 5
-        let c2 = c.@((x+1)%5);
+    let a = range(0, 5).fold(
+        a, |x, a|
+        let c1 = a.@c.@((x+4)%5);      // x-1 mod 5
+        let c2 = a.@c.@((x+1)%5);
         let c2 = c2.rotate(1, a.@param);
-        c1.bit_xor(c2)
+        let v = c1.bit_xor(c2);
+        a.mod_d(set(x, v))
     );
     range(0, 5).product(range(0, 5)).fold(
         a, |(x, y), a|
-        a[x][y].imod(bit_xor(d.@(x)))
+        a.mod_lane(x, y, bit_xor(a.@d.@(x)))
     )
 );
 
@@ -287,7 +302,7 @@ rho = |a| (
     let (x, y, a) = range(0, 24).fold(
         (1, 0, a), |t, (x, y, a)|
         let s = (t+1)*(t+2)/2;
-        let a = a[x][y].imod(|lane| lane.rotate(s, a.@param));
+        let a = a.mod_lane(x, y, rotate(s, a.@param));
         (y, (2*x + 3*y)%5, a)
     );
     a
@@ -297,10 +312,10 @@ rho = |a| (
 pi: State -> State;
 pi = |a| (
     range(0, 5).product(range(0, 5)).fold(
-        a, |(x, y), a1|
-        let lane = a[(x+3*y)%5][x].iget;
-        a1[x][y].iset(lane)
-    )
+        a, |(x, y), a|
+        let lane = a.get_lane((x+3*y)%5, x);
+        a.set_next(x, y, lane)
+    ).swap_lanes
 );
 
 // 3.2.4 Specification of χ
@@ -309,13 +324,13 @@ chi = |a| (
     let param = a.@param;
     let ones = Lane::ones(param);
     range(0, 5).product(range(0, 5)).fold(
-        a, |(x, y), a1|
-        let lane1 = a[x][y].iget;
-        let lane2 = a[(x+1)%5][y].iget;
-        let lane3 = a[(x+2)%5][y].iget;
+        a, |(x, y), a|
+        let lane1 = a.get_lane(x, y);
+        let lane2 = a.get_lane((x+1)%5, y);
+        let lane3 = a.get_lane((x+2)%5, y);
         let lane23 = lane2.bit_xor(ones).bit_and(lane3);
-        a1[x][y].iset(lane1.bit_xor(lane23))
-    )
+        a.set_next(x, y, lane1.bit_xor(lane23))
+    ).swap_lanes
 );
 
 //3.2.5 Specification of ι
@@ -343,8 +358,7 @@ iota = |a, ir| (
         let bit = rc.@((j + 7 * ir) % 255);
         _rc.set(1.shift_left(j) - 1, bit)
     );
-    let a1 = a[0][0].imod(bit_xor(_rc));
-    a1
+    a.mod_lane(0, 0, bit_xor(_rc))
 );
 
 // 3.3 KECCAK-p[b, nr]

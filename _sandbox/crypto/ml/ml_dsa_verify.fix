@@ -90,8 +90,8 @@ optional = |cond, ma| (
 run: Lazy a -> a;
 run = |f| f();
 
-test_ml_dsa_keygen_internal: TestCase;
-test_ml_dsa_keygen_internal = |_|(
+test_ml_dsa_keygen: TestCase;
+test_ml_dsa_keygen = |_|(
     // note TestCase is just a `Lazy IOFail (I64, I64)`, so we create `Array TestCase` from the json, and run them
     let text = *read_file_string(".local/ML-DSA-keyGen-FIPS204.json");
     let json = *JsonDecoder::decode(text).lift_result;
@@ -101,14 +101,13 @@ test_ml_dsa_keygen_internal = |_|(
         test_groups.to_iter.map(|test_group|
             let tgId = *test_group.get_int("tgId");
             let test_type = *test_group.get_string("testType");
-            let function = "keygen";
             let parameter_set = *test_group.get_string("parameterSet");
             let tests = *test_group.get_array("tests");
             tests.to_iter.map(|test|
                 let tcId = *test.get_int("tcId");
                 let test_name = (mode, tgId, tcId).format("{} tgId:{} tcId:{}");
-                let test_name = (test_name, test_type, function, parameter_set)
-                    .format("{} {} {} {}");
+                let test_name = (test_name, test_type, parameter_set)
+                    .format("{} {} {}");
                 let testcase = make_test(test_name) $ |_| (
                     let seed = *test.get_bytes("seed");
                     let pk_expected = *test.get_bytes("pk");
@@ -126,8 +125,8 @@ test_ml_dsa_keygen_internal = |_|(
     testcases.run_tests.run
 );
 
-test_ml_dsa_sign_internal: TestCase;
-test_ml_dsa_sign_internal = |_| (
+test_ml_dsa_siggen: TestCase;
+test_ml_dsa_siggen = |_| (
     let text = *read_file_string(".local/ML-DSA-sigGen-FIPS204-tr1.json");
     let json = *JsonDecoder::decode(text).lift_result;
     let mode = *json.get_string("mode");
@@ -140,7 +139,8 @@ test_ml_dsa_sign_internal = |_| (
             let signature_interface = *test_group.get_string("signatureInterface");
             let key_format = *test_group.get_string("keyFormat");
             let pre_hash = *test_group.get_string("preHash");
-            if pre_hash != "pure" {
+            let external_mu = *test_group.get_bool("externalMu");
+            if pre_hash == "preHash" {
                 // currently preHash is not supported yet
                 pure $ []
             };
@@ -148,17 +148,19 @@ test_ml_dsa_sign_internal = |_| (
             tests.to_iter.map(|test|
                 let tcId = *test.get_int("tcId");
                 let test_name = (mode, tgId, tcId).format("{} tgId:{} tcId:{}");
-                let test_name = (test_name, parameter_set, signature_interface, key_format, pre_hash)
-                    .format("{} {} {} {} {}");
-                pure $ testbody_ml_dsa_sign_internal(test_group, test, test_name)
+                let test_name = (test_name, parameter_set, signature_interface, key_format)
+                    .format("{} {} {} {}");
+                let test_name = (test_name, pre_hash, external_mu)
+                    .format("{} pre_hash:{} ext_mu:{}");
+                pure $ testbody_ml_dsa_siggen(test_group, test, test_name)
             ).collect_m: IOFail (Array TestCase)
         ).collect_m.map(flatten): IOFail (Array TestCase)
     );
     testcases.run_tests.run
 );
 
-testbody_ml_dsa_sign_internal: Json -> Json -> String -> TestCase;
-testbody_ml_dsa_sign_internal = |test_group, test, test_name| (
+testbody_ml_dsa_siggen: Json -> Json -> String -> TestCase;
+testbody_ml_dsa_siggen = |test_group, test, test_name| (
     make_test(test_name) $ |_|
     let test_type = *test_group.get_string("testType");
     let parameter_set = *test_group.get_string("parameterSet");
@@ -168,7 +170,7 @@ testbody_ml_dsa_sign_internal = |test_group, test, test_name| (
     let pre_hash = *test_group.get_string("preHash");
     let external_mu = *test_group.get_bool("externalMu");
 
-    if pre_hash != "pure" { error("currently not supported preHash") };
+    if pre_hash == "preHash" { error("currently not supported preHash") };
 
     let param = *get_param(parameter_set);
 
@@ -186,21 +188,25 @@ testbody_ml_dsa_sign_internal = |test_group, test, test_name| (
         let (pk, sk) = ml_dsa_keygen_internal(param, seed.as_some);
         pure $ sk
     };
-    let mu = *if message.is_some {
+    let m_dash = *if signature_interface == "external" {
         let message = message.as_some;
         let context = context.as_some_or([]);
         pure $ [0_U8].push_back(context.@size.u8).append(context).append(message)
-    } else { pure $ mu.as_some };
+    } else if external_mu == false {
+        pure $ message.as_some
+    } else {
+        pure $ []
+    };
     let rnd = rnd.as_some_or(Array::fill(32, 0_U8));
-    let signature = ml_dsa_sign_internal(param, sk, mu, rnd);
+    let signature = ml_dsa_sign_internal(param, sk, m_dash, rnd, mu);
     //emprintln("sigexp: " + signature_expected.to_string_hex.get_sub(0, 100));;
     //emprintln("sig   : " + signature.to_string_hex.get_sub(0, 100));;
     assert_equal("signature", signature_expected.to_string_hex, signature.to_string_hex);;
     pure()
 );
 
-test_ml_dsa_verify_internal: TestCase;
-test_ml_dsa_verify_internal = |_| (
+test_ml_dsa_sigver: TestCase;
+test_ml_dsa_sigver = |_| (
     let text = *read_file_string(".local/ML-DSA-sigVer-FIPS204.json");
     let json = *JsonDecoder::decode(text).lift_result;
     let mode = *json.get_string("mode");
@@ -213,7 +219,7 @@ test_ml_dsa_verify_internal = |_| (
             let signature_interface = *test_group.get_string("signatureInterface");
             let pre_hash = *optional(signature_interface == "external", test_group.get_string("preHash"));
             let external_mu = *optional(signature_interface == "internal", test_group.get_bool("externalMu"));
-            if pre_hash.is_some && pre_hash.as_some != "pure" {
+            if pre_hash.is_some && pre_hash.as_some == "preHash" {
                 // currently preHash is not supported yet
                 pure $ []
             };
@@ -221,21 +227,26 @@ test_ml_dsa_verify_internal = |_| (
             tests.to_iter.map(|test|
                 let tcId = *test.get_int("tcId");
                 let test_name = (mode, tgId, tcId).format("{} tgId:{} tcId:{}");
-                let test_name = (test_name, mode, parameter_set, signature_interface, external_mu)
-                    .format("{} {} {} ext_mu:{}");
-                pure $ testbody_ml_dsa_verify_internal(test_group, test, test_name)
+                let test_name = (test_name, parameter_set, signature_interface)
+                    .format("{} {} {}");
+                let test_name = (test_name, pre_hash, external_mu)
+                    .format("{} pre_hash:{} ext_mu:{}");
+                pure $ testbody_ml_dsa_sigver(test_group, test, test_name)
             ).collect_m: IOFail (Array TestCase)
         ).collect_m.map(flatten): IOFail (Array TestCase)
     );
     testcases.run_tests.run
 );
 
-testbody_ml_dsa_verify_internal: Json -> Json -> String -> TestCase;
-testbody_ml_dsa_verify_internal = |test_group, test, test_name| (
+testbody_ml_dsa_sigver: Json -> Json -> String -> TestCase;
+testbody_ml_dsa_sigver = |test_group, test, test_name| (
     make_test(test_name) $ |_|
     let parameter_set = *test_group.get_string("parameterSet");
     let signature_interface = *test_group.get_string("signatureInterface");
+    let pre_hash = *test_group.get_string("preHash");
     let external_mu = *optional(signature_interface == "internal", test_group.get_bool("externalMu"));
+
+    if pre_hash == "preHash" { error("currently not supported preHash") };
 
     let param = *get_param(parameter_set);
 
@@ -248,12 +259,16 @@ testbody_ml_dsa_verify_internal = |test_group, test, test_name| (
     //let hash_alg: Option String = *optional(pre_hash == "preHash", test.get_string("hashAlg"));
     let test_passed = *test.get_bool("testPassed");
 
-    let mu = *if message.is_some {
+    let m_dash = *if signature_interface == "external" {
         let message = message.as_some;
         let context = context.as_some_or([]);
         pure $ [0_U8].push_back(context.@size.u8).append(context).append(message)
-    } else { pure $ mu.as_some };
-    let res = ml_dsa_verify_internal(param, pk, mu, signature);
+    } else if external_mu == some(false) {
+        pure $ message.as_some
+    } else {
+        pure $ []
+    };
+    let res = ml_dsa_verify_internal(param, pk, m_dash, signature, mu);
     eprintln("res=" + res.to_string).lift;;
     assert_equal("res", test_passed, res.is_ok);;
     pure()
@@ -261,9 +276,9 @@ testbody_ml_dsa_verify_internal = |test_group, test, test_name| (
 
 main: IO () = (
     [
-        test_ml_dsa_keygen_internal,
-        test_ml_dsa_sign_internal,
-        test_ml_dsa_verify_internal,
+        test_ml_dsa_keygen,
+        test_ml_dsa_siggen,
+        test_ml_dsa_sigver,
     ].run_test_driver
 );
 

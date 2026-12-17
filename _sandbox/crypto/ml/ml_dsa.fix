@@ -89,7 +89,7 @@ ml_dsa_sign = |param, sk, message, ctx| (
     if ctx.@size > 255 { error("ctx too large") };
     let rnd = *random_bytes(32);
     let m_dash = [0_U8].push_back(ctx.@size.u8).append(ctx).append(message);
-    pure $ ml_dsa_sign_internal(param, sk, m_dash, rnd)
+    pure $ ml_dsa_sign_internal(param, sk, m_dash, rnd, none())
 );
 
 // 5.3 ML-DSA Verifying
@@ -99,7 +99,7 @@ ml_dsa_verify: [m: MonadError] MlDsaParam -> Array U8 -> Array U8 -> Array U8 ->
 ml_dsa_verify = |param, pk, message, sig, ctx| (
     if ctx.@size > 255 { error("ctx too large") };
     let m_dash = [0_U8].push_back(ctx.@size.u8).append(ctx).append(message);
-    ml_dsa_verify_internal(param, pk, m_dash, sig).lift_result
+    ml_dsa_verify_internal(param, pk, m_dash, sig, none()).lift_result
 );
 
 // -------------------------------------------------------------
@@ -236,8 +236,9 @@ ml_dsa_keygen_internal = |param, xi| (
 );
 
 // 6.2 ML-DSA Signing (Internal)
-ml_dsa_sign_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Array U8; // TODO: m_dash can be BitString?
-ml_dsa_sign_internal = |param, sk, m_dash, rnd| (
+// TODO: m_dash can be BitString?
+ml_dsa_sign_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Option (Array U8) -> Array U8;
+ml_dsa_sign_internal = |param, sk, m_dash, rnd, external_mu| (
     // size of sk is checked in sk_decode
     if rnd.@size != 32 { undefined("invalid xi") };
     let MlDsaParam { k, l, lambda, gamma1, gamma2, beta, omega, _ } = param;
@@ -246,7 +247,10 @@ ml_dsa_sign_internal = |param, sk, m_dash, rnd| (
     let s2h: Vector Tq = s2.map(to_Rq).map(ntt);
     let t0h: Vector Tq = t0.map(to_Rq).map(ntt);
     let ah: Matrix Tq = expand_a(param, rho);
-    let mu: Array U8 = hash_h(tr.append(m_dash), 64);     // TODO: m_dash can be BitString?
+    let mu: Array U8 = match external_mu {  // external_mu is for testing only
+        none() => hash_h(tr.append(m_dash), 64),     // TODO: m_dash can be BitString?
+        some(v) => v
+    };
     let rho_dash2: Array U8 = hash_h(__K.append(rnd).append(mu), 64);
     let state = _SignState {
         c_tilde: [],
@@ -312,8 +316,8 @@ type _SignState = unbox struct {
 
 // 6.3 ML-DSA Verifying (Internal)
 
-ml_dsa_verify_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Result ErrMsg ();
-ml_dsa_verify_internal = |param, pk, m_dash, sig| (
+ml_dsa_verify_internal: MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Option (Array U8) -> Result ErrMsg ();
+ml_dsa_verify_internal = |param, pk, m_dash, sig, external_mu| (
     // size of pk and sig are checked in pk_decode and sig_decode
     let MlDsaParam { lambda, gamma1, beta, _ } = param;
     let (rho: Array U8, t1: Vector R) = pk_decode(param, pk);
@@ -321,7 +325,10 @@ ml_dsa_verify_internal = |param, pk, m_dash, sig| (
     let (c_tilde: Array U8, z: Vector R, h: Vector R2) = *sig_decode(param, sig);
     let ah: Matrix Tq = expand_a(param, rho);
     let tr: Array U8 = hash_h(pk, 64);
-    let mu: Array U8 = hash_h(tr.append(m_dash), 64);     // TODO: m_dash can be BitString?
+    let mu: Array U8 = match external_mu {      // external_mu is for testing only
+        none() => hash_h(tr.append(m_dash), 64),     // TODO: m_dash can be BitString?
+        some(v) => v
+    };
     let c: Rq = sample_in_ball(param, c_tilde).to_Rq;
     //eval debug_eprintln("c="+c.to_string);
     let ch = ntt(c);

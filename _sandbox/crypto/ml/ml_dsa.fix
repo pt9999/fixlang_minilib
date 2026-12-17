@@ -53,95 +53,56 @@ ml_dsa_65: MlDsaParam = MlDsaParam { tau:49, lambda:192, gamma1:1.shift_left(19)
 ml_dsa_87: MlDsaParam = MlDsaParam { tau:60, lambda:256, gamma1:1.shift_left(19), gamma2:(_q - 1)/32,
                                      k:8, l:7, eta:2, beta:120, omega:75 };
 
-/*
-// 7. The ML-KEM Key-Encapsulation Mechanism
+//-------------------------------------------
+// 5. External Functions
 
-// 7.1 ML-KEM Key Generation
+// 5.1 ML-DSA Key Generation
 
-// ML-KEM Key Generation: Generates an encapsulation key and a corresponding decapsulation key.
+// ML-DSA Key Generation: Generates a public-private key pair.
 //
 // # Parameters
-// - `param`: the ML-KEM parameter sets
+// - `param`: the ML-DSA parameter sets
 //
 // # Returns
-// - `ek`: an encapsulation key (384 * k + 32 bytes)
-// - `dk`: a decapsulation key (768 * k + 96 bytes)
-//
-ml_kem_keygen: [m: MonadRandom] MlDsaParam -> m (Array U8, Array U8);
-ml_kem_keygen = |param| (
-    let d = *random_bytes(32);
-    let z = *random_bytes(32);
-    pure $ ml_kem_keygen_internal(param, d, z)
+// - `pk`: a public key
+// - `sk`: a private key
+ml_dsa_keygen: [m: MonadRandom] MlDsaParam -> m (Array U8, Array U8);
+ml_dsa_keygen = |param| (
+    let xi = *random_bytes(32);
+    pure $ ml_dsa_keygen_internal(param, xi)
 );
 
-// 7.2 ML-KEM Encapsulation
+// 5.2 ML-DSA Signing
 
-// ML-KEM Encapsulation key check: Checks a candidate encapsulation key.
+// ML-DSA Signing: Generates an ML-DSA Signature.
 //
 // # Parameters
-// - `param`: the ML-KEM parameter sets
-// - `ek`: the candidate encapsulation key
-//
-ml_kem_encaps_check: [m: MonadError] MlDsaParam -> Array U8 -> m ();
-ml_kem_encaps_check = |param, ek| (
-    let MlDsaParam { k, _ } = param;
-    if ek.@size != 384 * k + 32 { error("type check failed") };
-    let th = Array::from_map(k, |i| byte_decode_tq(12, ek.get_sub(384*i, 384*(i+1))));
-    let test = th.map(byte_encode_tq(12)).flatten;
-    if test != ek.get_sub(0, 384 * k) { error("modulus check failed") };
-    pure()
-);
-
-// ML-KEM Encapsulation: Generates a shared secret key and an associated ciphertext, using the encapsulation key.
-//
-// # Parameters
-// - `param`: the ML-KEM parameter sets
-// - `ek`: the checked encapsulation key (384 * k + 32 bytes), which must have been checked beforehand using `ml_kem_encaps_check`.
+// - `param`: the ML-DSA parameter sets
+// - `sk`: the private key
+// - `message`: the message
+// - `ctx`: the context string (a byte string of 255 or fewer bytes)
 //
 // # Returns
-// - `__K`: a shared secret key (32 bytes)
-// - `c`: a ciphertext (32 * (du * k + dv) bytes)
-//
-ml_kem_encaps: [m: MonadRandom] MlDsaParam -> Array U8 -> m (Array U8, Array U8);
-ml_kem_encaps = |param, ek| (
-    let m = *random_bytes(32);
-    pure $ ml_kem_encaps_internal(param, ek, m)
+// - `sig`: a signature
+ml_dsa_sign: [m: MonadRandom, m: MonadError] MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> m (Array U8);
+ml_dsa_sign = |param, sk, message, ctx| (
+    if ctx.@size > 255 { error("ctx too large") };
+    let rnd = *random_bytes(32);
+    let m_dash = [0_U8].push_back(ctx.@size.u8).append(ctx).append(message);
+    pure $ ml_dsa_sign_internal(param, sk, m_dash, rnd)
 );
 
-// 7.3 ML-KEM Decapsulation
+// 5.3 ML-DSA Verifying
 
-// ML-KEM Decapsulation input check: Checks a candidate decapsulation key and ciphertext.
-//
-// # Parameters
-// - `dk`: the candidate decapsulation key
-// - `c`: the ciphertext
-//
-ml_kem_decaps_check: [m: MonadError] MlDsaParam -> Array U8 -> Array U8 -> m ();
-ml_kem_decaps_check = |param, dk, c| (
-    let MlDsaParam { k, du, dv, _ } = param;
-    if c.@size != 32 * (du * k + dv) { error("ciphertext type check failed") };
-    if dk.@size != 768 * k + 96 { error("decapsulation key type check failed") };
-    let test = hash_h(dk.get_sub(384 * k, 768 * k + 32));
-    if test != dk.get_sub(768 * k + 32, 768 * k + 64) { error("hash check failed") };
-    pure()
+// ML-DSA Verifying: Verifies a signature for a message.
+ml_dsa_verify: [m: MonadError] MlDsaParam -> Array U8 -> Array U8 -> Array U8 -> Array U8 -> m ();
+ml_dsa_verify = |param, pk, message, sig, ctx| (
+    if ctx.@size > 255 { error("ctx too large") };
+    let m_dash = [0_U8].push_back(ctx.@size.u8).append(ctx).append(message);
+    ml_dsa_verify_internal(param, pk, m_dash, sig).lift_result
 );
 
-// ML-KEM Decapsulation: Produces a shared secret key from a ciphertext, using the decapsulation key.
-//
-// # Parameters
-// - `param`: the ML-KEM parameter sets
-// - `dk`: the checked decapsulation key (768 * k + 96 bytes)
-// - `c`: the checked ciphertext (32 * (du * k + dv) bytes)
-//
-// # Returns
-// - `__K`: a shared secret key (32 bytes)
-//
-ml_kem_decaps: [m: Monad] MlDsaParam -> Array U8 -> Array U8 -> m (Array U8);
-ml_kem_decaps = |param, dk, c| (
-    pure $ ml_kem_decaps_internal(param, dk, c)
-);
-*/
-
+// -------------------------------------------------------------
 namespace _Private {
 
 // 2.3 Mathematical Symbols
@@ -381,7 +342,9 @@ ml_dsa_verify_internal = |param, pk, m_dash, sig| (
     //eval debug_eprintln("w1_dash="+w1_dash.to_string);
     let c_tilde_dash = hash_h(mu.append(w1_encode(param, w1_dash)), lambda / 4);
     if z.inf_norm >= gamma1 - beta { err $ "z is too large" };
-    if c_tilde != c_tilde_dash { err $ "signature unmatch" };
+    if c_tilde != c_tilde_dash { err $ "signature unmatch: "
+        + c_tilde.to_string_hex.get_sub(0, 32) + ", "
+        + c_tilde_dash.to_string_hex.get_sub(0, 32) };
     ok()
 );
 

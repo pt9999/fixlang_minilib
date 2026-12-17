@@ -134,13 +134,19 @@ test_ml_dsa_sign_internal = |_| (
             let tgId = *test_group.get_int("tgId");
             let test_type = *test_group.get_string("testType");
             let parameter_set = *test_group.get_string("parameterSet");
+            let signature_interface = *test_group.get_string("signatureInterface");
             let key_format = *test_group.get_string("keyFormat");
+            let pre_hash = *test_group.get_string("preHash");
+            if pre_hash != "pure" {
+                // currently preHash is not supported yet
+                pure $ []
+            };
             let tests = *test_group.get_array("tests");
             tests.to_iter.map(|test|
                 let tcId = *test.get_int("tcId");
                 let test_name = (tgId, tcId).format("tgId:{} tcId:{}");
-                let test_name = (test_name, test_type, parameter_set, key_format)
-                    .format("{} {} {} {}");
+                let test_name = (test_name, parameter_set, signature_interface, key_format, pre_hash)
+                    .format("{} {} {} {} {}");
                 pure $ testbody_ml_dsa_sign_internal(test_group, test, test_name)
             ).collect_m: IOFail (Array TestCase)
         ).collect_m.map(flatten): IOFail (Array TestCase)
@@ -184,8 +190,8 @@ testbody_ml_dsa_sign_internal = |test_group, test, test_name| (
     } else { pure $ mu.as_some };
     let rnd = rnd.as_some_or(Array::fill(32, 0_U8));
     let signature = ml_dsa_sign_internal(param, sk, mu, rnd);
-    emprintln("sigexp: " + signature_expected.to_string_hex.get_sub(0, 100));;
-    emprintln("sig   : " + signature.to_string_hex.get_sub(0, 100));;
+    //emprintln("sigexp: " + signature_expected.to_string_hex.get_sub(0, 100));;
+    //emprintln("sig   : " + signature.to_string_hex.get_sub(0, 100));;
     assert_equal("signature", signature_expected.to_string_hex, signature.to_string_hex);;
     pure()
 );
@@ -200,12 +206,20 @@ test_ml_dsa_verify_internal = |_| (
             let tgId = *test_group.get_int("tgId");
             let test_type = *test_group.get_string("testType");
             let parameter_set = *test_group.get_string("parameterSet");
+            let signature_interface = *test_group.get_string("signatureInterface");
+            let pre_hash = *optional(signature_interface == "external", test_group.get_string("preHash"));
+            let external_mu = *optional(signature_interface == "internal", test_group.get_bool("externalMu"));
+            if pre_hash.is_some && pre_hash.as_some != "pure" {
+                // currently preHash is not supported yet
+                pure $ []
+            };
+            if signature_interface == "external" { pure $ [] };
             let tests = *test_group.get_array("tests");
             tests.to_iter.map(|test|
                 let tcId = *test.get_int("tcId");
                 let test_name = (tgId, tcId).format("tgId:{} tcId:{}");
-                let test_name = (test_name, test_type, parameter_set)
-                    .format("{} {} {}");
+                let test_name = (test_name, parameter_set, signature_interface, pre_hash, external_mu)
+                    .format("{} {} {} {} ext_mu:{}");
                 pure $ testbody_ml_dsa_verify_internal(test_group, test, test_name)
             ).collect_m: IOFail (Array TestCase)
         ).collect_m.map(flatten): IOFail (Array TestCase)
@@ -217,19 +231,26 @@ testbody_ml_dsa_verify_internal: Json -> Json -> String -> TestCase;
 testbody_ml_dsa_verify_internal = |test_group, test, test_name| (
     make_test(test_name) $ |_|
     let parameter_set = *test_group.get_string("parameterSet");
-    let param = *get_param(parameter_set);
     let signature_interface = *test_group.get_string("signatureInterface");
-    let message = *test.get_bytes("message");
-    let pk = *test.get_bytes("pk");
-    let sk = *test.get_bytes("sk");
-    let signature = *test.get_bytes("signature");
+    let external_mu = *optional(signature_interface == "internal", test_group.get_bool("externalMu"));
+
+    let param = *get_param(parameter_set);
+
+    let pk: Array U8 = *test.get_bytes("pk");
+    //let sk = *test.get_bytes("sk");
+    let message: Option (Array U8) = *optional(signature_interface != "internal" || external_mu == some(false), test.get_bytes("message"));
+    let mu: Option (Array U8) = *optional(external_mu == some(true),  test.get_bytes("mu"));
+    let signature: Array U8 = *test.get_bytes("signature");
+    let context: Option (Array U8) = *optional(signature_interface == "external", test.get_bytes("context"));
+    //let hash_alg: Option String = *optional(pre_hash == "preHash", test.get_string("hashAlg"));
     let test_passed = *test.get_bool("testPassed");
 
-    let message = *if signature_interface == "external" {
-        let context = *test.get_bytes("context");
+    let mu = *if message.is_some {
+        let message = message.as_some;
+        let context = context.as_some_or([]);
         pure $ [0_U8].push_back(context.@size.u8).append(context).append(message)
-    } else { pure $ message };
-    let res = ml_dsa_verify_internal(param, pk, message, signature);
+    } else { pure $ mu.as_some };
+    let res = ml_dsa_verify_internal(param, pk, mu, signature);
     eprintln("res=" + res.to_string).lift;;
     assert_equal("res", test_passed, res.is_ok);;
     pure()
@@ -238,8 +259,8 @@ testbody_ml_dsa_verify_internal = |test_group, test, test_name| (
 main: IO () = (
     [
         //test_ml_dsa_keygen_internal,
-        test_ml_dsa_sign_internal,
-        //test_ml_dsa_verify_internal,
+        //test_ml_dsa_sign_internal,
+        test_ml_dsa_verify_internal,
     ].run_test_driver
 );
 

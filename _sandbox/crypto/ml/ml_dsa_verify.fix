@@ -95,6 +95,7 @@ test_ml_dsa_keygen_internal = |_|(
     // note TestCase is just a `Lazy IOFail (I64, I64)`, so we create `Array TestCase` from the json, and run them
     let text = *read_file_string(".local/ML-DSA-keyGen-FIPS204.json");
     let json = *JsonDecoder::decode(text).lift_result;
+    let mode = *json.get_string("mode");
     let test_groups = *json.get_array("testGroups");
     let testcases: Array TestCase = *(
         test_groups.to_iter.map(|test_group|
@@ -105,8 +106,9 @@ test_ml_dsa_keygen_internal = |_|(
             let tests = *test_group.get_array("tests");
             tests.to_iter.map(|test|
                 let tcId = *test.get_int("tcId");
-                let test_name = (tgId, tcId, test_type, function, parameter_set)
-                    .format("tgId:{} tcId:{} {} {} {}");
+                let test_name = (mode, tgId, tcId).format("{} tgId:{} tcId:{}");
+                let test_name = (test_name, test_type, function, parameter_set)
+                    .format("{} {} {} {}");
                 let testcase = make_test(test_name) $ |_| (
                     let seed = *test.get_bytes("seed");
                     let pk_expected = *test.get_bytes("pk");
@@ -128,6 +130,7 @@ test_ml_dsa_sign_internal: TestCase;
 test_ml_dsa_sign_internal = |_| (
     let text = *read_file_string(".local/ML-DSA-sigGen-FIPS204-tr1.json");
     let json = *JsonDecoder::decode(text).lift_result;
+    let mode = *json.get_string("mode");
     let test_groups = *json.get_array("testGroups");
     let testcases: Array TestCase = *(
         test_groups.to_iter.map(|test_group|
@@ -144,7 +147,7 @@ test_ml_dsa_sign_internal = |_| (
             let tests = *test_group.get_array("tests");
             tests.to_iter.map(|test|
                 let tcId = *test.get_int("tcId");
-                let test_name = (tgId, tcId).format("tgId:{} tcId:{}");
+                let test_name = (mode, tgId, tcId).format("{} tgId:{} tcId:{}");
                 let test_name = (test_name, parameter_set, signature_interface, key_format, pre_hash)
                     .format("{} {} {} {} {}");
                 pure $ testbody_ml_dsa_sign_internal(test_group, test, test_name)
@@ -200,6 +203,7 @@ test_ml_dsa_verify_internal: TestCase;
 test_ml_dsa_verify_internal = |_| (
     let text = *read_file_string(".local/ML-DSA-sigVer-FIPS204.json");
     let json = *JsonDecoder::decode(text).lift_result;
+    let mode = *json.get_string("mode");
     let test_groups = *json.get_array("testGroups");
     let testcases: Array TestCase = *(
         test_groups.to_iter.map(|test_group|
@@ -213,13 +217,12 @@ test_ml_dsa_verify_internal = |_| (
                 // currently preHash is not supported yet
                 pure $ []
             };
-            if signature_interface == "external" { pure $ [] };
             let tests = *test_group.get_array("tests");
             tests.to_iter.map(|test|
                 let tcId = *test.get_int("tcId");
-                let test_name = (tgId, tcId).format("tgId:{} tcId:{}");
-                let test_name = (test_name, parameter_set, signature_interface, pre_hash, external_mu)
-                    .format("{} {} {} {} ext_mu:{}");
+                let test_name = (mode, tgId, tcId).format("{} tgId:{} tcId:{}");
+                let test_name = (test_name, mode, parameter_set, signature_interface, external_mu)
+                    .format("{} {} {} ext_mu:{}");
                 pure $ testbody_ml_dsa_verify_internal(test_group, test, test_name)
             ).collect_m: IOFail (Array TestCase)
         ).collect_m.map(flatten): IOFail (Array TestCase)
@@ -258,8 +261,8 @@ testbody_ml_dsa_verify_internal = |test_group, test, test_name| (
 
 main: IO () = (
     [
-        //test_ml_dsa_keygen_internal,
-        //test_ml_dsa_sign_internal,
+        test_ml_dsa_keygen_internal,
+        test_ml_dsa_sign_internal,
         test_ml_dsa_verify_internal,
     ].run_test_driver
 );

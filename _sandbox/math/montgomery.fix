@@ -26,17 +26,26 @@ type MontScheme = unbox struct {
 };
 
 namespace MontScheme {
-    // `MontScheme::make(r_bits, n)` creates a Montgomery scheme.
+    // Creates a Montgomery scheme.
+    //
     // `r_bits` is a base-2 logarithm of `r`. In other words, `r = 2 ^ r_bits`.
-    // `n` is the modules `n`, such that `r > n`, and `r` and `n` must be coprime.
+    // `r_bits` should be divisible by `BigNat::_log2_base`.
+    //
+    // `n` is the modulus `n`, such that `r > n`.
+    // `r` and `n` should be coprime.
+    //
+    // # Parameters
+    // - `r_bits`: the base-2 logarithm of `r`
+    // - `n`: the modulus
     make: U64 -> BigInt -> MontScheme;
     make = |r_bits, n| (
-        assert_lazy(|_| "r_bits % _log2_base should be zero", r_bits % _log2_base == 0_U64) $ |_|
-        let r_digits = (r_bits / _log2_base).i64;
+        assert_lazy(|_| "`r_bits` should be divisible by `BigNat::_log2_base`",
+                    r_bits % BigNat::_log2_base == 0_U64) $ |_|
+        let r_digits = (r_bits / BigNat::_log2_base).i64;
         let r: BigInt = one.shift_left(r_bits);
         assert_lazy(|_| "r > n should be hold", r > n) $ |_|
         let (x, y, d) = extended_euclid(r, n);
-        assert_lazy(|_| "r and n are not coprime", d == one) $ |_|
+        assert_lazy(|_| "r and n should be coprime", d == one) $ |_|
 
         // Calculate the negative inverse of `n` mod `r`.
         // R * x + __N * y = 1
@@ -62,21 +71,25 @@ namespace MontScheme {
         }
     );
 
+    // Gets the modulus from a Montgomery scheme.
+    get_modulus: MontScheme -> BigInt;
+    get_modulus = @n;
+
     // Multiplies with `r`.
-    mul_R: MontScheme -> BigInt -> BigInt;
-    mul_R = |s, a| (
+    _mul_R: MontScheme -> BigInt -> BigInt;
+    _mul_R = |s, a| (
         _make_BigInt(a.@sign, Array::fill(s.@r_digits, 0_U32).append(a.@nat))
     );
 
     // Modulo with `r`.
-    mod_R: MontScheme -> BigInt -> BigInt;
-    mod_R = |s, a| (
+    _mod_R: MontScheme -> BigInt -> BigInt;
+    _mod_R = |s, a| (
         _make_BigInt(a.@sign, a.@nat.truncate(s.@r_digits))
     );
 
     // Divides with `r`.
-    div_R: MontScheme -> BigInt -> BigInt;
-    div_R = |s, a| (
+    _div_R: MontScheme -> BigInt -> BigInt;
+    _div_R = |s, a| (
         _make_BigInt(a.@sign, a.@nat.get_sub(s.@r_digits, a.@nat.@size))
     );
 
@@ -88,12 +101,12 @@ namespace MontScheme {
     );
 
     //REDC algorithm
-    reduce: MontScheme -> BigInt -> BigInt;
-    reduce = |s, aR| (
+    _reduce: MontScheme -> BigInt -> BigInt;
+    _reduce = |s, aR| (
         let MontScheme { n, ndash, _ } = s;
-        //assert_lazy(|_| "aR out of range", zero <= aR && aR < one.mul_R(s) * n) $ |_|
-        let m: BigInt = (aR.mod_R(s) * ndash).mod_R(s);
-        let a: BigInt = (aR + m * n).div_R(s);
+        //assert_lazy(|_| "aR out of range", zero <= aR && aR < one._mul_R(s) * n) $ |_|
+        let m: BigInt = (aR._mod_R(s) * ndash)._mod_R(s);
+        let a: BigInt = (aR + m * n)._div_R(s);
         let a_n = a - n;
         if !a_n.is_negative {
             a_n
@@ -121,7 +134,7 @@ namespace Mont {
     from_BigInt = |a, s| (
         let a = a % s.@n;
         let a = if a.is_negative { a + s.@n } else { a };
-        let aR = (a * s.@r2_mod_n).reduce(s);
+        let aR = (a * s.@r2_mod_n)._reduce(s);
         Mont { aR: aR, s: s }
     );
 
@@ -129,7 +142,7 @@ namespace Mont {
     to_BigInt: Mont -> BigInt;
     to_BigInt = |mont| (
         let Mont { aR, s, _ } = mont;
-        aR.reduce(s)
+        aR._reduce(s)
     );
 
     // Calculates the productive inverse.
@@ -141,7 +154,7 @@ namespace Mont {
         assert_lazy(|_| "aR and N are not coprime", d == one) $ |_|
         // aR * aRinv = 1 mod n
         let aRinv = if aRinv.is_negative { aRinv + n } else { aRinv };
-        let inv_aR = (aRinv * r3_mod_n).reduce(s);
+        let inv_aR = (aRinv * r3_mod_n)._reduce(s);
         Mont { aR: inv_aR, s: s }
     );
 }
@@ -184,7 +197,7 @@ impl Mont: Neg {
 impl Mont: Mul {
     mul = |m1, m2| (
         let s = m1.@s;
-        let aR = (m1.@aR * m2.@aR).reduce(s);
+        let aR = (m1.@aR * m2.@aR)._reduce(s);
         Mont { aR: aR, s: s }
     );
 }
@@ -212,6 +225,10 @@ impl Montgomery: ToString {
 
 namespace Montgomery {
     // Converts a big integer and a Montgomery scheme to a Montgomery form.
+    //
+    // # Parameters
+    // - `a`: a big integer
+    // - `s`: a Montgomery scheme
     make: BigInt -> MontScheme -> Montgomery;
     make = |a, s| (
         mont $ Mont::from_BigInt(a, s)
@@ -249,8 +266,25 @@ namespace Montgomery {
     );
 
     // Does nothing (backword compatibility)
-    nonneg: Montgomery -> Montgomery;
-    nonneg = |m| m;
+    //nonneg: Montgomery -> Montgomery;
+    //nonneg = |m| m;
+
+    // Converts to non-negative modulo `s.@n`, if `m` is non-Montgomery form.
+    //
+    // # Parameters
+    // - `s`: a Montgomery scheme
+    // - `m`: a value which is either Montgomery form or non-Montgomery form.
+    nonneg: MontScheme -> Montgomery -> Montgomery;
+    nonneg = |s, m| (
+        match m {
+            mont(m) => mont(m),
+            no_mont(a) => (
+                let a = a % s.@n;
+                if a.is_negative { no_mont(a + s.@n) } else { no_mont(a) }
+            )
+        }
+    );
+
 
     // Maps two-argument operations for `BigInt` and `Mont` into a two-argument operation of `Montgomery`.
     _map_op2: (BigInt -> BigInt -> BigInt) -> (Mont -> Mont -> Mont) -> (Montgomery -> Montgomery -> Montgomery);

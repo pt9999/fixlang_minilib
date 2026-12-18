@@ -1,10 +1,8 @@
-/**
-    X25519 and X448
-
-    RFC7748 Elliptic Curves for Security
-    https://datatracker.ietf.org/doc/html/rfc7748
-    
-*/
+// X25519 and X448
+//
+// Defined in RFC7748: Elliptic Curves for Security
+// (https://datatracker.ietf.org/doc/html/rfc7748)
+//
 module Minilib.Crypto.Cipher.X25519.X25519;
 
 //import Character;
@@ -23,6 +21,8 @@ import Minilib.Monad.Error;
 import Minilib.Text.Hex;
 import Minilib.Text.StringEx;
 
+namespace _Private {
+
 // A type that represents an integer.
 type XECInt = BigInt;
 
@@ -33,7 +33,7 @@ namespace XECInt {
     decode_little_endian: Array U8 -> I64 -> XECInt;
     decode_little_endian = |b, bits| (
         Iterator::range(0, (bits + 7) / 8)
-        .map(|i| 
+        .map(|i|
             let b_i = b.@(i).i64;
             BigInt::from_I64(b_i).shift_left((8 * i).u64)
         )
@@ -64,7 +64,7 @@ namespace XECInt {
             u.mod(u.@size - 1, bit_and(mask.u8))
         } else { u };
         decode_little_endian(u, bits)
-    ); 
+    );
 
     encode_u_coordinate: XECInt -> I64 -> Array U8;
     encode_u_coordinate = |u, bits| (
@@ -74,68 +74,7 @@ namespace XECInt {
             u.shift_right((8 * i).u64).i64.u8
         )
     );
-
-/*
-    // Converts a hex string to an XECInt.
-    from_string_hex: String -> Result ErrMsg XECInt;
-    from_string_hex = |str| (
-        let bytes: Array U8 = *FromStringHex::from_string_hex(str);
-        from_bytes(bytes)
-    );
-
-    // Converts an XECInt to a byte array with specified length.
-    to_n_bytes: I64 -> XECInt -> Array U8;
-    to_n_bytes = |mlen, a| (
-        let bytes = a.ToBytes::to_bytes;    // use ToBytes::to_bytes
-        let n = bytes.@size;
-        if n < mlen {
-            Array::fill(mlen - n, 0_U8).append(bytes)
-        } else if n > mlen {
-            bytes.get_sub(n - mlen, n)
-        } else {
-            bytes
-        }
-    );
-
-    // Converts an XECInt to a hex string.
-    to_string_hex: XECInt -> String;
-    to_string_hex = |a| (
-        a.to_bytes.to_string_hex
-    );
-
-    // Gets an octet string length.
-    get_mlen: XECInt -> I64;
-    get_mlen = |q| (
-        let k = q.@nat._bit_length.i64;      // 2^(k-1) <= q < 2^k
-        let mlen = (k + 7) / 8;
-        mlen
-    );
-
-    // `repeat_by_XECInt(op, x, a, n)` calculates `x.op(a).op(a)...` for `n` times.
-    // `op` is an associative binary operation.
-    repeat_by_XECInt: (a -> a -> a) -> a -> a -> XECInt -> a;
-    repeat_by_XECInt = repeat_by_BigInt;
-
-    // Generates random XECInt `r` such that `begin <= r && r < end`.
-    generate_XECInt_range: [m: MonadRandom] XECInt -> XECInt -> m XECInt;
-    generate_XECInt_range = |begin, end| (
-        if begin > end {
-            generate_XECInt_range(end, begin)      // swap range and retry
-        };
-        let n = end - begin;
-        assert_lazy(|_| "invalid range", n > zero) $ |_|
-        let num_bits = n.@nat.@size * BigNat::_log2_base.i64;
-        let bytes = *random_bytes(num_bits / 8);
-        let r = from_bytes(bytes).as_ok;
-        if r >= ((one: XECInt).shift_left(num_bits.u64) / n) * n {
-            generate_XECInt_range(begin, end)      // try again
-        };
-        let r = r % n;
-        let r = begin + r;
-        pure $ r
-    );
-*/
-}
+} // namespace XECInt
 
 // a number in F(p) where p is an odd prime number
 type XECField = Montgomery;
@@ -171,7 +110,7 @@ namespace XECField {
         a.to_BigInt.to_n_bytes(mlen)
     );
 */
-}
+} // namespace XECField
 
 type XECParam = box struct {
     id: String,    // a unique id
@@ -202,10 +141,20 @@ namespace XECParam {
             ps: MontScheme::make(448_U64, p),
         }
     );
-}
+} // namespace XECParam
+
+} // namespace _Private
 
 // 5.  The X25519 and X448 Functions
 
+// Performs scalar multiplication on the Montgomery form of Curve25519.
+//
+// # Parameters
+// - `k`: a scalar
+// - `u`: a u-coordinate
+//
+// # Returns
+// - a u-coordinate
 x25519: Array U8 -> Array U8 -> Array U8;
 x25519 = |k, u| (
     assert_lazy(|_| "invalid k size", k.@size == 32) $ |_|
@@ -218,6 +167,14 @@ x25519 = |k, u| (
     encode_u_coordinate(ans, param.@bits)
 );
 
+// Performs scalar multiplication on the Montgomery form of Curve448.
+//
+// # Parameters
+// - `k`: a scalar
+// - `u`: a u-coordinate
+//
+// # Returns
+// - a u-coordinate
 x448: Array U8 -> Array U8 -> Array U8;
 x448 = |k, u| (
     assert_lazy(|_| "invalid k size", k.@size == 56) $ |_|

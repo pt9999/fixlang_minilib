@@ -1,0 +1,109 @@
+module Main;
+
+import Minilib.Testing.UnitTest;
+
+_q: I64 = 8380417;
+
+//
+_reduce: I64 -> I64;
+_reduce = |a| (
+    if !(-_q.shift_left(31) <= a && a <= _q.shift_left(31)) { undefined("_reduce: out of range: " + a.to_string) };
+    let qinv = 58728449;
+    let mask = 1.shift_left(32) - 1;
+    let t = (a.bit_and(mask) * qinv).bit_and(mask);
+    let r = (a - t * _q).shift_right(32);
+    let r = if r < 0 { r + _q } else { r };
+    if !(0 <= r && r < _q) { undefined("r out of range: " + r.to_string) };
+    r
+);
+
+type Mq = unbox struct {
+    aR: U32,
+};
+
+namespace Mq {
+    make: I64 -> Mq;
+    make = |a| (
+        if !(I32::minimum.i64 <= a && a <= I32::maximum.i64) { undefined("Mq::make: out of range: " + a.to_string) };
+        let a = if 0 <= a && a < _q { a } else { a.modulo(_q) };
+        let a = a.shift_left(32) % _q;
+        Mq { aR: a.u32 }
+    );
+}
+
+impl Mq: ToI64 {
+    i64 = |u| u.@aR.i64._reduce;
+}
+
+impl Mq: Zero {
+    zero = Mq { aR: 0_U32 };
+}
+
+impl Mq: Add {
+    add = |u, v| (
+        let aR = u.@aR.i64 + v.@aR.i64;
+        let aR = if aR >= _q { aR - _q } else { aR };
+        Mq { aR: aR.u32 }
+    );
+}
+
+impl Mq: Sub {
+    sub = |u, v| (
+        u + (-v)
+    );
+}
+
+impl Mq: Neg {
+    neg = |u| (
+        let aR = _q - u.@aR.i64;
+        Mq { aR: aR.u32 }
+    );
+}
+
+impl Mq: Mul {
+    mul = |u, v| (
+        let uvRR = u.@aR.i64 * v.@aR.i64;
+        let uvR = uvRR._reduce;
+        Mq { aR: uvR.u32 }
+    );
+}
+
+//-----------------------------------------
+
+modulo: [a: Rem, a: Zero, a: Add, a: LessThan] a -> a -> a;
+modulo = |n, a| (
+    let a = a % n;
+    if a < zero { a + n } else { a }
+);
+
+test_mq_add_sub_neg_mul_div: TestCase;
+test_mq_add_sub_neg_mul_div = (
+    make_table_test("test_mq_add_sub_neg_mul_div",
+        do {
+            let (an, bn) = *[
+                (123, 678),
+                (333333, 666666),
+                (123456789, 777888901),
+            ];
+            //let op = *["add", "sub", "neg", "mul", "div"];
+            let op = *["add", "sub", "neg", "mul"];
+            pure $ (an, bn, op)
+        },
+        |(an, bn, op)|
+        let a: Mq = Mq::make(an);
+        assert_equal("a", an.modulo(_q), a.i64);;
+        let b: Mq = Mq::make(bn);
+        if op == "add" { assert_equal("a + b", (an + bn).modulo(_q), (a + b).i64) };
+        if op == "sub" { assert_equal("a - b", (an - bn).modulo(_q), (a - b).i64) };
+        if op == "neg" { assert_equal("-a", (-an + _q).modulo(_q), (-a).i64) };
+        if op == "mul" { assert_equal("a * b", (an * bn).modulo(_q), (a * b).i64) };
+//        if op == "div" { assert_equal("a * b / b", an.modulo(_q), (a * b / b).i64) };
+        undefined("")
+    )
+);
+
+main: IO () = (
+    [
+        test_mq_add_sub_neg_mul_div,
+    ].run_test_driver
+);

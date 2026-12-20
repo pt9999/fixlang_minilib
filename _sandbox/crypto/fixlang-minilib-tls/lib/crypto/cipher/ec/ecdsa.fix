@@ -107,27 +107,35 @@ namespace ECField {
     make: ECInt -> MontScheme -> ECField;
     make = Montgomery::make;
 
+    // Does nothing (backword compatibility)
+    // Note: In Montgomery form, it is guaranteed that `0 <= a.to_BigInt`.
+    //       In non-Montgomery form, we only use non-negative values.
+    nonneg_: Montgomery -> Montgomery;
+    nonneg_ = |m| m;
+
     from_ECInt: ECInt -> ECField;
     from_ECInt = |a| (
+        if a.is_negative { undefined("negative value is unsupported") };
         Montgomery::from_BigInt(a)
     );
 
     // 2.3.9 Field-Element-to-Integer Conversion
     to_ECInt: ECField -> ECInt;
     to_ECInt = |a| (
-        let a = a.nonneg;               // 1..(q-1)
+        let a = a.nonneg_;               // 1..(q-1)
         a.to_BigInt
     );
 
     from_I64: I64 -> ECField;
     from_I64 = |i64val| (
+        if i64val < 0 { undefined("negative value is unsupported") };
         Montgomery::from_I64(i64val)
     );
 
     // 2.3.5 FieldElement-to-OctetString Conversion
     to_bytes: ECField -> Array U8;
     to_bytes = |a| (
-        let a = a.nonneg;               // 1..(q-1)
+        let a = a.nonneg_;               // 1..(q-1)
         let q = a.get_modulus;
         let mlen = q.get_mlen;
         a.to_BigInt.to_n_bytes(mlen)
@@ -138,7 +146,7 @@ namespace ECField {
     // cf. [Square Roots in Finite Prime Fields](https://www.staff.uni-mainz.de/pommeren/Cryptology/Asymmetric/5_NTh/SqRprim.pdf)
     sqrt: ECField -> Result ErrMsg ECField;
     sqrt = |z| (
-        let z = z.nonneg;
+        let z = z.nonneg_;
         let p = z.get_modulus;
         let (k, r) = divmod(p, BigInt::from_I64(4));
         if r != BigInt::from_I64(3) {
@@ -146,7 +154,7 @@ namespace ECField {
         };
         // x = z^(k + 1) mod p
         let x: ECField = repeat_by_ECInt(mul, (one: ECField), z, k + (one: ECInt));
-        let x = x.nonneg;
+        let x = x.nonneg_;
         if x * x != z {
             err $ "Square Root not found"
         };
@@ -169,15 +177,15 @@ namespace ECPoint {
     is_zero: ECPoint -> Bool;
     is_zero = |p| p.@xy.is_none;
 
-    nonneg: ECPoint -> ECPoint;
-    nonneg = |p| (
-        p.mod_xy(map(|(x, y)| (x.nonneg, y.nonneg)))
+    nonneg_: ECPoint -> ECPoint;
+    nonneg_ = |p| (
+        p.mod_xy(map(|(x, y)| (x.nonneg_, y.nonneg_)))
     );
 
     _get_lhs: ECParam -> ECField -> ECField;
     _get_lhs = |ec, y| (
         let lhs = y * y;
-        lhs.nonneg
+        lhs.nonneg_
     );
 
     _get_rhs: ECParam -> ECField -> ECField;
@@ -185,7 +193,7 @@ namespace ECPoint {
         let a = ECField::make(ec.@a, ec.@ps);
         let b = ECField::make(ec.@b, ec.@ps);
         let rhs = x * (x * x + a) + b;
-        rhs.nonneg
+        rhs.nonneg_
     );
 
     // Checks whether the point is on the elliptic curve.
@@ -208,7 +216,7 @@ namespace ECPoint {
         if p.is_zero { [ 0_U8 ] };
         let (x, y) = p.@xy.as_some;
         let x_bytes = x.to_bytes;
-        let y = y.nonneg;
+        let y = y.nonneg_;
         let y_bytes = if y.to_BigInt.is_even { [ 2_U8 ] } else { [ 3_U8 ]};
         y_bytes.append(x_bytes)
     );
@@ -441,7 +449,7 @@ namespace ECKeyPair {
         assert_lazy(|_| "d is out of range", one <= d && d <= n - one) $ |_|
         let g = ec.get_g;
         let q = g.mul_by_ECInt(d);
-        let q = q.nonneg;
+        let q = q.nonneg_;
         let key_pair = ECKeyPair {
             ec: ec,
             d: d,
@@ -589,7 +597,7 @@ namespace ECDSAScheme {
         let ec = scheme.@ec;
         let g = ec.get_g;
         let __R = g.mul_by_ECInt(k);
-        let __R = __R.nonneg;
+        let __R = __R.nonneg_;
         // 2. Convert the field element xR to an integer xR using the conversion routine specified in Section 2.3.9.
         let xR: ECField = __R.@xy.as_some.@0;
         let xR: ECInt = xR.to_ECInt;

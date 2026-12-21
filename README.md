@@ -3,7 +3,7 @@
 Minilib is a small library for [FixLang](https://github.com/tttmmmyyyy/fixlang).
 This library is still in alpha stage.
 
-To use the latest Minilib, we recommend using the Fix v1.6.0 (2026-10-24) or later.
+To use the latest Minilib, we recommend using the Fix v1.7.0-alpha.1 (2026-12-07) or later.
 For older Fix versions, see the [Compatibility.md](Compatibility.md).
 
 Currently only Linux (x86_64, aarch64) is supported. MacOS is not supported yet.
@@ -82,9 +82,9 @@ It has been mainly tested in the following environment.
 - Ubuntu-22.04 on WSL 2
 - gcc 11.4.0
 - GNU make 4.3
-- rustup 1.28.2
-- rustc 1.88.0
-- llvm 17.0.6
+- rustup 1.29.3
+- rustc 1.100.0
+- llvm 22.1.8
 - latest Fix program
 
 ## Minilib Development

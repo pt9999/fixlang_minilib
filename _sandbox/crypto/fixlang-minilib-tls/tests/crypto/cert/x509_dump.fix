@@ -12,6 +12,9 @@ import Minilib.Crypto.Cert.X509Policy;
 import Minilib.Crypto.Cert.X509DnsName;
 import Minilib.Crypto.Cert.Pem;
 import Minilib.Encoding.Binary;
+import Minilib.IO.Path;
+import Minilib.IO.FileSystem;
+import Minilib.Monad.IO;
 import Minilib.Monad.State;
 import Minilib.Monad.Error;
 import Minilib.Monad.Trans;
@@ -50,7 +53,7 @@ test_dump_triplets = (
     //let res: Result ErrMsg String = ok $ "xxx";
     let text: String = *res.from_result;
     //let text: String = *pure("xxx");
-    println(text).lift
+    mprintln(text)
 );
 
 test_cert_path: IOFail ();
@@ -59,21 +62,21 @@ test_cert_path = (
         let path = (i,).format(".local/tmp.cert_{}.cer");
         read_certificate_from_file(path)
     );
-    let ca_certs = *CACertificates::make;
+    let ca_certs = CACertificates::empty;
     let path = *CertificatePath::make(certs, ca_certs);
-    println(path.to_string).lift
+    mprintln(path.to_string)
 );
 
 print_subject_alt_name: Certificate -> IOFail ();
 print_subject_alt_name = |certificate| (
     let extn = certificate.find_extension(match_name("id-ce-subjectAltName"));
     if extn.is_none {
-        println("subjectAltName not found").lift
+        mprintln("subjectAltName not found")
     };
     let bytes = extn.as_some.@extn_value.to_bytes;
     //println("bytes="+bytes.to_string_hex).lift;;
     let subjectAltName: SubjectAltName = *decode_der_from_bytes(bytes).from_result;
-    println("subjectAltName=" + subjectAltName.to_string).lift
+    mprintln("subjectAltName=" + subjectAltName.to_string)
 );
 
 print_certificate_policies: Certificate -> IOFail ();
@@ -81,27 +84,51 @@ print_certificate_policies = |certificate| (
     let opt = certificate.find_certificate_policies;
     if opt.is_none { pure () };
     let policies = opt.as_some;
-    println(policies.to_string).lift
+    mprintln(policies.to_string)
+);
+
+print_certificates_from_file: Path -> IOFail ();
+print_certificates_from_file = |path| (
+    let certificates = *read_certificates_from_file(path);
+    certificates.to_iter.foreach_m(|certificate|
+        mprintln(certificate.to_string);;
+        //print_subject_alt_name(certificate);;
+        print_certificate_policies(certificate);;
+        //verify_certificate_identity(certificate, "example.com").from_result;;
+        mprintln("")
+    )
+);
+
+print_certificates_from_dir: Path -> IOFail ();
+print_certificates_from_dir = |dir_path| (
+    let files = *list_dir(dir_path);
+    files.to_iter.foreach_m(|filename|
+        let file_path = join_paths([dir_path, filename]);
+        if !*file_exists(file_path) { pure() };
+        mprintln("--------------------------------");;
+        mprintln(file_path + ":");;
+        print_certificates_from_file(file_path)
+        .catch(|errmsg|
+            mprintln("Error: " + errmsg)
+        )
+    )
 );
 
 test_read_certificates_from_file: IOFail ();
 test_read_certificates_from_file = (
-    let path = ".local/tmp.cert_0.cer";
-    //let path = "/etc/ssl/certs/ca-certificates.crt";
+    //let path = ".local/tmp.cert_0.cer";
     //let path = "/etc/ssl/certs/Amazon_Root_CA_3.pem";
-    let path = "/etc/ssl/certs/DigiCert_Global_Root_G2.pem";
+    //let path = "/etc/ssl/certs/DigiCert_Global_Root_G2.pem";
+    //let path = "/etc/ssl/certs/ca-certificates.crt";
+    let path = "/etc/ssl/certs/";
 
     let args = *IO::get_args.lift;
     let path = if args.@size >= 2 { args.@(1) } else { path };
-
-    let certificates = *read_certificates_from_file(path);
-    certificates.to_iter.foreach_m(|certificate|
-        println(certificate.to_string).lift;;
-        //print_subject_alt_name(certificate);;
-        print_certificate_policies(certificate);;
-        //verify_certificate_identity(certificate, "example.com").from_result;;
-        println("").lift
-    )
+    if *directory_exists(path) {
+        print_certificates_from_dir(path)
+    } else {
+        print_certificates_from_file(path)
+    }
 );
 
 test_read_crl_from_file: IOFail ();
@@ -112,7 +139,7 @@ test_read_crl_from_file = (
     let bytes = *read_file_bytes(path);
     let cert_list: CRL::CertificateList = *decode_der_from_bytes(bytes).from_result;
     eval debug_eprintln("decode success");
-    println(cert_list.to_string).lift;;
+    mprintln(cert_list.to_string);;
     //timeit("cert_list.to_string", |_| let s = cert_list.to_string; ()).lift;;
     pure()
 );

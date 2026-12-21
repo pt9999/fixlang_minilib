@@ -18,6 +18,7 @@ import Minilib.Math.BigInt;
 import Minilib.Math.BigNat;
 import Minilib.Math.Types;
 import Minilib.Monad.Error;
+import Minilib.Monad.Random;
 import Minilib.Text.Hex;
 import Minilib.Text.StringEx;
 
@@ -234,3 +235,90 @@ _x25519_x448 = |k, u, a24, param| (
     let ans: XECInt = ans.to_XECInt(param.@ps);
     ans
 );
+
+// 6.  Diffie-Hellman
+
+// "x25519" or "x448"
+type XecCurveName = String;
+
+type XecCurve = unbox union {
+    curve_x25519: (),
+    curve_x448: (),
+};
+
+impl XecCurve: FromString {
+    from_string = |name| (
+        if name == "x25519" { ok $ curve_x25519() };
+        if name == "x448" { ok $ curve_x448() };
+        err $ "invalid name:" + name
+    );
+}
+
+impl XecCurve: ToString {
+    to_string = |curve| match curve {
+        curve_x25519() => "x25519",
+        curve_x448() => "x448",
+    };
+}
+
+type XECDHE = unbox struct {
+    curve: XecCurve,
+    local_key: Array U8,
+};
+
+impl XECDHE: ToString {
+    to_string = |xecdhe| (
+        "XECDHE {" +
+        " curve=" + xecdhe.@curve.to_string +
+        " local_key=" + xecdhe.@local_key.to_string_hex +
+        " }"
+    );
+}
+
+namespace XECDHE {
+    make: [m: MonadRandom] XecCurve -> m XECDHE;
+    make = |curve| (
+        let local_key = *match curve {
+            curve_x25519() => random_bytes(32),
+            curve_x448() => random_bytes(56),
+        };
+        pure $ XECDHE {
+            curve: curve,
+            local_key: local_key
+        }
+    );
+
+    get_key_exchange: XECDHE -> Array U8;
+    get_key_exchange = |xecdhe| (
+        match xecdhe.@curve {
+            curve_x25519() => (
+                let u = Array::fill(32, 0_U8).set(0, 9_U8);
+                let a = xecdhe.@local_key;
+                x25519(a, u)
+            ),
+            curve_x448() => (
+                let u = Array::fill(56, 0_U8).set(0, 5_U8);
+                let a = xecdhe.@local_key;
+                x448(a, u)
+            ),
+        }
+    );
+
+    accept_peer_key_exchange: Array U8 -> XECDHE -> Result ErrMsg (Array U8);
+    accept_peer_key_exchange = |remote_pub_key, xecdhe| (
+        let k = match xecdhe.@curve {
+            curve_x25519() => (
+                let k_b = remote_pub_key;
+                let a = xecdhe.@local_key;
+                x25519(a, k_b)
+            ),
+            curve_x448() => (
+                let k_b = remote_pub_key;
+                let a = xecdhe.@local_key;
+                x448(a, k_b)
+            ),
+        };
+        if k.to_iter.check_all(|x| x == 0_U8) { err $ "k is zero" };
+        ok $ k
+    );
+}

@@ -9,9 +9,11 @@ import Minilib.Crypto.Tls.CipherSuite;
 import Minilib.Crypto.AES;
 import Minilib.Crypto.AES.GCM;
 
+// encrypt_func(write_key, nonce, additional_data, plaintext) == encrypted
 type AeadEncryptFunc = Array U8 -> Array U8 -> Array U8 -> Array U8 -> Result ErrMsg (Array U8);
-type AeadDecryptFunc = Array U8 -> Array U8 -> Array U8 -> Array U8 -> Result ErrMsg (Array U8);
 
+// decrypt_func(peer_write_key, nonce, additional_data, encrypted) == plaintext
+type AeadDecryptFunc = Array U8 -> Array U8 -> Array U8 -> Array U8 -> Result ErrMsg (Array U8);
 
 type AEAD = unbox struct {
     encrypt_func: AeadEncryptFunc,
@@ -27,11 +29,12 @@ namespace AEAD {
         match cipher_suite {
             __TLS_AES_128_GCM_SHA256() => ok $ AEAD::make_aes_gcm $ __AEAD_AES_128_GCM,
             __TLS_AES_256_GCM_SHA384() => ok $ AEAD::make_aes_gcm $ __AEAD_AES_256_GCM,
+//        __TLS_CHACHA20_POLY1305_SHA256() => ok $ AEAD::make_chacha20_poly1305,
             _ => err $ "no matching AEAD algorithm found"
         }
     );
 
-    make_aes_gcm: AeadAesGcm -> AEAD;
+    make_aes_gcm: AeadAlgorithmSpec -> AEAD;
     make_aes_gcm = |aes_gcm| AEAD {
         encrypt_func: _aead_aes_gcm_encrypt(aes_gcm),
         decrypt_func: _aead_aes_gcm_decrypt(aes_gcm),
@@ -60,10 +63,9 @@ namespace AEAD {
 
 // RFC 5116 - An Interface and Algorithms for Authenticated Encryption
 
-// 5. AEAD Algorithms
-// 5.1. AEAD_AES_128_GCM
+// 4. Requirements on AEAD Algorithm Specifications
 
-type AeadAesGcm = unbox struct {
+type AeadAlgorithmSpec = unbox struct {
     tag_len: I64,   // tag length (in octets)
     k_len: I64,     // key length (in octets)
     p_max: I64,     // plaintext max length (in octets)
@@ -73,8 +75,11 @@ type AeadAesGcm = unbox struct {
     c_max: I64      // ciphertext max length (in octets)
 };
 
-__AEAD_AES_128_GCM : AeadAesGcm;
-__AEAD_AES_128_GCM = AeadAesGcm {
+// 5. AEAD Algorithms
+// 5.1. AEAD_AES_128_GCM
+
+__AEAD_AES_128_GCM : AeadAlgorithmSpec;
+__AEAD_AES_128_GCM = AeadAlgorithmSpec {
     tag_len: 16,
     k_len: 16,
     p_max: 1.shift_left(36) - 31,
@@ -84,14 +89,14 @@ __AEAD_AES_128_GCM = AeadAesGcm {
     c_max: 1.shift_left(36) - 15,
 };
 
-__AEAD_AES_256_GCM : AeadAesGcm;
+__AEAD_AES_256_GCM : AeadAlgorithmSpec;
 __AEAD_AES_256_GCM = __AEAD_AES_128_GCM.set_k_len(32);
 
 namespace AeadAesGcm {
 
     // `aead.aead_encrypt(write_key, nonce, additional_data, plaintext)` encrypts a plaintext with additional data.
     // It returns an encrypted data.
-    _aead_aes_gcm_encrypt: AeadAesGcm -> AeadEncryptFunc;
+    _aead_aes_gcm_encrypt: AeadAlgorithmSpec -> AeadEncryptFunc;
     _aead_aes_gcm_encrypt = |aead, write_key, nonce, additional_data, plaintext| (
         if write_key.@size != aead.@k_len {
             err $ "key length mismatch"
@@ -124,7 +129,7 @@ namespace AeadAesGcm {
 
     // `aead.aead_decrypt(peer_write_key, nonce, additional_data, encrypted)` decrypts an encrypted data.
     // It returns a plaintext, or reports an error.
-    _aead_aes_gcm_decrypt: AeadAesGcm -> AeadDecryptFunc;
+    _aead_aes_gcm_decrypt: AeadAlgorithmSpec -> AeadDecryptFunc;
     _aead_aes_gcm_decrypt = |aead, peer_write_key, nonce, additional_data, encrypted| (
         if peer_write_key.@size != aead.@k_len {
             err $ "key length mismatch"
@@ -159,4 +164,26 @@ namespace AeadAesGcm {
         };
         ok $ plaintext
     );
+}
+
+// RFC 8439 - ChaCha20 and Poly1305 for IETF Protocols
+
+
+__AEAD_CHACHA20_POLY1305 : AeadAlgorithmSpec;
+__AEAD_CHACHA20_POLY1305 = AeadAlgorithmSpec {
+    tag_len: 16,
+    k_len: 32,
+    p_max: 274877906880,
+    a_max: I64::maximum, // actually U64::maximum,
+    n_min: 12,
+    n_max: 12,
+    c_max: 274877906896,
+};
+
+namespace AeadChaCha20Poly1305 {
+    _chacha20_aead_encrypt: AeadAlgorithmSpec -> AeadEncryptFunc;
+    _chacha20_aead_encrypt = |aead, write_key, nonce, additional_data, plaintext| undefined("not impl");
+}
+    _chacha20_aead_decrypt: AeadAlgorithmSpec -> AeadDecryptFunc;
+    _chacha20_aead_decrypt = |aead, peer_write_key, nonce, additional_data, encrypted| undefined("not impl");
 }

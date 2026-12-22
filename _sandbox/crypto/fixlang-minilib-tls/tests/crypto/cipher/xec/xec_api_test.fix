@@ -1,0 +1,48 @@
+module Main;
+
+import Random;
+
+import Minilib.Crypto.Cipher.Xec.XecApi;
+import Minilib.Crypto.Cipher.Xec.XecApiDefault;
+//import Minilib.Crypto.Cipher.Xec.XecApiMock;
+
+import Minilib.Monad.Random;
+import Minilib.Monad.FreeRandom;
+import Minilib.Monad.State;
+import Minilib.Monad.Trans;
+import Minilib.Monad.Error;
+import Minilib.Monad.IO;
+import Minilib.Text.Hex;
+import Minilib.Testing.UnitTest;
+
+test_xecdhe: TestCase;
+test_xecdhe = (
+    make_table_test("test_xecdhe",
+        [
+            "x25519",
+            "x448",
+        ],
+        |curve_name|
+        let random1 = Random::init_by_seed(123_U64);
+        let random2 = Random::init_by_seed(234_U64);
+        let xec_api = *make_xec_api.from_result;
+        let free_random = *@make_xecdhe(xec_api, curve_name).from_result;
+        let local_xecdhe: XecdheApi = *free_random.interpret.eval_state_t(random1);
+        let remote_xecdhe: XecdheApi = *free_random.interpret.eval_state_t(random2);
+        let local_key_ex = local_xecdhe.@key_exchange;
+        let remote_key_ex = remote_xecdhe.@key_exchange;
+        let local_share = *@accept_peer_key_exchange(local_xecdhe, remote_key_ex).from_result;
+        let remote_share = *@accept_peer_key_exchange(remote_xecdhe, local_key_ex).from_result;
+        //eval debug_eprintln("local_share =" + local_share.to_string_hex);
+        //eval debug_eprintln("remote_share=" + remote_share.to_string_hex);
+        assert_equal("eq", local_share, remote_share)
+    )
+);
+
+main: IO ();
+main = (
+    [
+        test_xecdhe,
+    ]
+    .run_test_driver
+);

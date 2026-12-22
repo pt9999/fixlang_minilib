@@ -163,12 +163,50 @@ poly1305_mac = |msg, key| (
 
 // 2.6. Generating the Poly1305 Key Using ChaCha20
 
-/*
 poly1305_key_gen: Array U8 -> Array U8 -> Array U8;
 poly1305_key_gen = |key, nonce| (
     if key.@size != 32 { undefined("invalid key") };
-    if nonce.@size != 96 && nonce.@size != 64 { undefined("invalid nonce") };
-
+    if nonce.@size != 96/8 && nonce.@size != 64/8 { undefined("invalid nonce") };
+    let nonce = if nonce.@size == 64/8 {
+        Array::fill(96/8-64/8, 0_U8).append(nonce)
+    } else { nonce };
+    let counter = 0_U32;
+    let block = chacha20_block(key, nonce, counter);
+    block.get_sub(0, 32)
 );
-*/
 
+// 2.8. AEAD Construction
+
+_chacha20_aead_mac: Array U8 -> Array U8 -> Array U8 -> Array U8;
+_chacha20_aead_mac = |aad, ciphertext, otk| (
+    let pad16 = |size| if size % 16 == 0 { [] } else { Array::fill(16 - size % 16, 0_U8) };
+    let num_to_8_le_bytes = |v: I64| Array::fill(8, 0_U8).set_u64_le(0, v.u64);
+    let mac_data = (
+        aad.append(pad16(aad.@size))
+        .append(ciphertext).append(pad16(ciphertext.@size))
+        .append(num_to_8_le_bytes(aad.@size))
+        .append(num_to_8_le_bytes(ciphertext.@size))
+    );
+    let tag = poly1305_mac(mac_data, otk);
+    tag
+);
+
+
+chacha20_aead_encrypt: Array U8 -> Array U8 -> Array U8 -> Array U8 -> Array U8 -> (Array U8, Array U8);
+chacha20_aead_encrypt = |aad, key, iv, constant, plaintext| (
+    let nonce = constant.append(iv);
+    let otk = poly1305_key_gen(key, nonce);
+    let ciphertext = chacha20_encrypt(key, nonce, 1_U32, plaintext);
+    let tag = _chacha20_aead_mac(aad, ciphertext, otk);
+    (ciphertext, tag)
+);
+
+chacha20_aead_decrypt: Array U8 -> Array U8 -> Array U8 -> Array U8 -> Array U8 -> Array U8 -> Result ErrMsg (Array U8);
+chacha20_aead_decrypt = |aad, key, iv, constant, ciphertext, tag| (
+    let nonce = constant.append(iv);
+    let otk = poly1305_key_gen(key, nonce);
+    let plaintext = chacha20_encrypt(key, nonce, 1_U32, ciphertext);    // reversible
+    let tag_expected = _chacha20_aead_mac(aad, ciphertext, otk);
+    if tag != tag_expected { err $ "aead tag unmatch" };
+    ok $ plaintext
+);

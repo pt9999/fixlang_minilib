@@ -6,6 +6,7 @@ import Minilib.Crypto.Cert.Asn1Der;
 import Minilib.Crypto.Cipher.Ec.EcApi;
 import Minilib.Crypto.Cipher.Ec.ECDSA;
 import Minilib.Crypto.Cipher.Ec.ECDHE;
+import Minilib.Crypto.Cipher.Ec.X25519;
 import Minilib.Math.BigInt;
 import Minilib.Monad.FreeRandom;
 import Minilib.Monad.State;
@@ -14,12 +15,17 @@ make_ec_api: Result ErrMsg EcApi;
 make_ec_api = (
     pure $ EcApi {
         make_ecdhe: _make_ecdhe,
+        make_ecdhe_for_test: _make_ecdhe_for_test,
         make_ecdsa: _make_ecdsa,
     }
 );
 
 _make_ecdhe: EcCurveName -> Result ErrMsg (FreeRandom EcdheApi);
 _make_ecdhe = |curve_name| (
+    let xecdhe_curve: Result ErrMsg XecCurve = from_string(curve_name);
+    if xecdhe_curve.is_ok {
+        _make_xecdhe(curve_name)
+    };
     let ec = *ECParam::find_curve(curve_name);
     let free /*: FreeRandom (EcdheApi m) */ = do {
         let ecdhe = *ECDHE::make(ec);
@@ -30,6 +36,32 @@ _make_ecdhe = |curve_name| (
         }
     };
     pure $ free
+);
+
+_make_xecdhe: EcCurveName -> Result ErrMsg (FreeRandom EcdheApi);
+_make_xecdhe = |curve_name| (
+    let curve: XecCurve = *from_string(curve_name);
+    let free: FreeRandom EcdheApi = do {
+        let xecdhe = *XECDHE::make(curve);
+        pure $ EcdheApi {
+            curve_name: curve_name,
+            key_exchange: xecdhe.get_key_exchange,
+            accept_peer_key_exchange: |peer_key_exchange| xecdhe.accept_peer_key_exchange(peer_key_exchange),
+        }
+    };
+    pure $ free
+);
+
+// only support for XECDHE
+_make_ecdhe_for_test: EcCurveName -> EcPrivateKey -> Result ErrMsg EcdheApi;
+_make_ecdhe_for_test = |curve_name, private_key| (
+    let curve: XecCurve = *from_string(curve_name);
+    let xecdhe = XECDHE { curve, local_key: private_key };
+    pure $ EcdheApi {
+        curve_name: curve_name,
+        key_exchange: xecdhe.get_key_exchange,
+        accept_peer_key_exchange: |peer_key_exchange| xecdhe.accept_peer_key_exchange(peer_key_exchange),
+    }
 );
 
 _make_ecdsa: EcCurveName -> EcHashName -> Result ErrMsg EcdsaApi;

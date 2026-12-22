@@ -10,6 +10,7 @@ import Minilib.Crypto.Tls.HandshakeState;
 import Minilib.Crypto.Tls.RecordProtocol;
 import Minilib.Crypto.Tls.KeyAgreement;
 import Minilib.Crypto.Tls.Protection;
+import Minilib.Crypto.Tls.Extensions;
 import Minilib.Crypto.Cipher.CipherApi;
 import Minilib.Crypto.Cipher.CipherApiDefault;
 //import Minilib.Crypto.Cipher.CipherApiMock;
@@ -28,6 +29,13 @@ parse_hex = |str| str.from_string_hex;
 
 // RFC 8448: Example Handshake Traces for TLS 1.3
 // 3.  Simple 1-RTT Handshake
+
+// {client}  create an ephemeral x25519 key pair:
+res_client_private_key: Result ErrMsg (Array U8);
+res_client_private_key = parse_hex("
+49 af 42 ba 7f 79 94 85 2d 71 3e f2 78
+4b cb ca a7 91 1d e2 6a dc 56 42 cb 63 45 40 e7 ea 50 05
+");
 
 // {client}  construct a ClientHello handshake message:
 res_client_hello_bytes: Result ErrMsg (Array U8);
@@ -165,12 +173,15 @@ make_after_client_hello: [m: MonadError, m: MonadIOFail] m HandshakeState;
 make_after_client_hello = (
     let handshake_bytes = *res_client_hello_bytes.from_result_t;
     let client_hello_records: Array TLSRecord = TLSRecord::split_fragments(ContentType::handshake(), handshake_bytes);
+    let init_param = *make_init_param;
+    let client_private_key = *res_client_private_key.from_result_t;
+    let ka_x25519 = KeyAgreement::xecdhe $ *KeyAgreementXecdhe::make_for_test(
+        init_param.@cipher_api, NamedGroup::x25519, client_private_key);
+
     pure $ HandshakeState::after_client_hello $ AfterClientHello {
-        init_param: *make_init_param,
+        init_param: init_param,
         client_hello_records: client_hello_records,
-        key_agreements: [
-            KeyAgreement::x25519 $ *KeyAgreementX25519::make
-        ],
+        key_agreements: [ka_x25519],
         records_to_send: []
     }
 );

@@ -1,9 +1,13 @@
 //
 // RFC 8439 - ChaCha20 and Poly1305 for IETF Protocols
 // https://tex2e.github.io/rfc-translater/html/rfc8439.html
+//
 module Minilib.Crypto.Cipher.ChaCha.ChaCha20;
 
 import Minilib.Encoding.Binary;
+import Minilib.Math.BigInt;
+import Minilib.Text.Hex;
+import Minilib.Text.StringEx;
 
 // 2.1. The ChaCha Quarter Round
 _quarter_round: I64 -> I64 -> I64 -> I64 -> Array U32 -> Array U32;
@@ -102,3 +106,69 @@ chacha20_encrypt = |key, nonce, initial_counter, text| (
         )
     )
 );
+
+// 2.5. The Poly1305 Algorithm
+
+_clamp_key: Array U8 -> Array U8;
+_clamp_key = |r| (
+    r.mod(3, bit_and(15_U8))
+    .mod(7, bit_and(15_U8))
+    .mod(11, bit_and(15_U8))
+    .mod(15, bit_and(15_U8))
+    .mod(4, bit_and(252_U8))
+    .mod(8, bit_and(252_U8))
+    .mod(12, bit_and(252_U8))
+);
+
+_le_bytes_to_num: Array U8 -> BigInt;
+_le_bytes_to_num = |bytes| (
+    let bytes = loop(
+        bytes, |bytes|
+        if bytes.@size % 4 == 0 { break $ bytes };
+        continue $ bytes.push_back(0_U8)
+    );
+    let nat = Array::from_map(bytes.@size / 4, |i|
+        bytes.get_u32_le(4 * i)     // little endian
+    );
+    BigInt::make(1, nat)
+);
+
+_num_to_16_le_bytes: BigInt -> Array U8;
+_num_to_16_le_bytes = |n| (
+    range(0, 4).fold(
+        Array::fill(16, 0_U8), |i, bytes|
+        let v = if i < n.@nat.@size { n.@nat.@(i) } else { 0_U32 };
+        bytes.set_u32_le(4 * i, v)
+    )
+);
+
+poly1305_mac: Array U8 -> Array U8 -> Array U8;
+poly1305_mac = |msg, key| (
+    if key.@size != 32 { undefined("invalid key") };
+    let r = _le_bytes_to_num(key.get_sub(0, 16)._clamp_key);
+    let s = _le_bytes_to_num(key.get_sub(16, 32));
+    let a: BigInt = zero;
+    let p: BigInt = one.shift_left(130_U64) - from_I64(5);
+    let a = range(0, (msg.@size + 15) / 16).fold(
+        a, |i, a|
+        let bytes = msg.get_sub(i * 16, min(msg.@size, (i+1) * 16)).push_back(01_U8);
+        let n = _le_bytes_to_num(bytes);
+        let a = a + n;
+        let a = (r * a) % p;
+        a
+    );
+    let a = a + s;
+    _num_to_16_le_bytes(a)
+);
+
+// 2.6. Generating the Poly1305 Key Using ChaCha20
+
+/*
+poly1305_key_gen: Array U8 -> Array U8 -> Array U8;
+poly1305_key_gen = |key, nonce| (
+    if key.@size != 32 { undefined("invalid key") };
+    if nonce.@size != 96 && nonce.@size != 64 { undefined("invalid nonce") };
+
+);
+*/
+

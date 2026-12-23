@@ -7,6 +7,8 @@ import Minilib.Crypto.Cipher.Ec.EcApi;
 //import Minilib.Crypto.Cipher.Ec.EcApiMock;
 import Minilib.Crypto.Cipher.Ec.EcApiDefault;
 
+import Minilib.Common.Common;
+import Minilib.Common.TimeEx;
 import Minilib.Monad.Random;
 import Minilib.Monad.FreeRandom;
 import Minilib.Monad.State;
@@ -16,27 +18,55 @@ import Minilib.Monad.IO;
 import Minilib.Text.Hex;
 import Minilib.Testing.UnitTest;
 
+consumed_time_while_iofail : [m: MonadIOFail] IOFail a -> m (a, F64);
+consumed_time_while_iofail = |iofail_a| lift_iofail $ do {
+    let (res, time) = *iofail_a.to_result.consumed_time_while_io.lift;
+    pure $ (*res.from_result, time)
+};
+
+print_consumed_time_while_iofail: [m: MonadIOFail] String -> IOFail a -> m a;
+print_consumed_time_while_iofail = |label, iofail_a| (
+    let (a, time) = *iofail_a.consumed_time_while_iofail;
+    emprintln(label + " time=" + time.to_string_precision(6_U8) + " sec");;
+    pure $ a
+);
+
+print_consumed_time_while_lazy: String -> Lazy a -> a;
+print_consumed_time_while_lazy = |label, lazy_a| (
+    let (a, time) = lazy_a.consumed_time_while_lazy;
+    eval debug_eprintln(label + " time=" + time.to_string_precision(6_U8) + " sec");
+    a
+);
+
 test_ecdhe: TestCase;
 test_ecdhe = (
     make_table_test("test_ecdhe",
         [
             "secp256r1",
             "secp384r1",
+            "x25519",
+            "x448",
         ],
         |curve_name|
-        let random1 = Random::init_by_seed(hash(curve_name) * 12345_U64 + 123_U64);
-        let random2 = Random::init_by_seed(hash(curve_name) * 12345_U64 + 234_U64);
-        let ec_api = *make_ec_api.from_result;     // EcApiDefault or EcApiMock
-        let free_random = *@make_ecdhe(ec_api, curve_name).from_result;
-        let local_ecdhe: EcdheApi = *free_random.interpret.eval_state_t(random1);
-        let remote_ecdhe: EcdheApi = *free_random.interpret.eval_state_t(random2);
-        let local_key_ex = local_ecdhe.@key_exchange;
-        let remote_key_ex = remote_ecdhe.@key_exchange;
-        let local_share = *@accept_peer_key_exchange(local_ecdhe, remote_key_ex).from_result;
-        let remote_share = *@accept_peer_key_exchange(remote_ecdhe, local_key_ex).from_result;
-        //emprintln("local_share =" + local_share.to_string_hex);;
-        //emprintln("remote_share=" + remote_share.to_string_hex);;
-        assert_equal("eq", local_share, remote_share)
+        let label = "test_ecdhe(" + curve_name + ") ";
+        do {
+            let random1 = Random::init_by_seed(hash(curve_name) * 12345_U64 + 123_U64);
+            let random2 = Random::init_by_seed(hash(curve_name) * 12345_U64 + 234_U64);
+            let ec_api = *make_ec_api.from_result;     // EcApiDefault or EcApiMock
+            let free_random = *@make_ecdhe(ec_api, curve_name).from_result;
+            let local_ecdhe: EcdheApi = *free_random.interpret.eval_state_t(random1)
+                .print_consumed_time_while_iofail(label + "make_ecdhe");
+            let remote_ecdhe: EcdheApi = *free_random.interpret.eval_state_t(random2);
+            let local_key_ex = local_ecdhe.@key_exchange;
+            let remote_key_ex = remote_ecdhe.@key_exchange;
+            let local_share = *(|_|@accept_peer_key_exchange(local_ecdhe, remote_key_ex))
+                .print_consumed_time_while_lazy(label + "accept_peer_key_exchange")
+                .from_result;
+            let remote_share = *@accept_peer_key_exchange(remote_ecdhe, local_key_ex).from_result;
+            //emprintln("local_share =" + local_share.to_string_hex);;
+            //emprintln("remote_share=" + remote_share.to_string_hex);;
+            assert_equal("eq", local_share, remote_share)
+        }.print_consumed_time_while_iofail(label + "total")
     )
 );
 

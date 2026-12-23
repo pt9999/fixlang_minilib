@@ -1,0 +1,48 @@
+module Main;
+
+//import AsyncTask;
+import Hash;
+import Random;
+//import HashMap;
+
+import Minilib.Crypto.Cipher.Ec.ECDSA;
+import Minilib.Crypto.Cipher.Ec.ECDHE;
+import Minilib.Monad.Error;
+import Minilib.Monad.IO;
+import Minilib.Monad.State;
+//import Minilib.Monad.Trans;
+//import Minilib.Text.Hex;
+//import Minilib.Text.StringEx;
+import Minilib.Testing.UnitTest;
+
+test_ecdhe: TestCase;
+test_ecdhe = (
+    make_table_test("test_ecdhe",
+        [
+            "secp256r1",
+            "secp384r1",
+        ],
+        |curve_name|
+        let random = Random::init_by_seed(hash(curve_name) * 12345_U64 + 123_U64);
+        do {
+            let ec = *ECParam::find_curve(curve_name).from_result_t;
+            let server_ecdhe = *ECDHE::make(ec);
+            let client_ecdhe = *ECDHE::make(ec);
+            let server_pub_key = server_ecdhe.get_key_exchange;
+            let client_pub_key = client_ecdhe.get_key_exchange;
+            let server_share_secret = *server_ecdhe.accept_peer_key_exchange(client_pub_key).from_result_t;
+            let client_share_secret = *client_ecdhe.accept_peer_key_exchange(server_pub_key).from_result_t;
+            //emprintln("server_share_secret=" + server_share_secret.to_string_hex);;
+            //emprintln("client_share_secret=" + client_share_secret.to_string_hex);;
+            assert_equal("eq", server_share_secret, client_share_secret)
+        }.eval_state_t(random)
+    )
+);
+
+main: IO ();
+main = (
+    [
+        test_ecdhe,
+    ]
+    .run_test_driver
+);

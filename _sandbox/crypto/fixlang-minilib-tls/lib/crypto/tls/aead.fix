@@ -8,6 +8,7 @@ import Minilib.Common.Assert;
 import Minilib.Crypto.Tls.CipherSuite;
 import Minilib.Crypto.AES;
 import Minilib.Crypto.AES.GCM;
+import Minilib.Crypto.Cipher.ChaCha.ChaCha20;
 
 // encrypt_func(write_key, nonce, additional_data, plaintext) == encrypted
 type AeadEncryptFunc = Array U8 -> Array U8 -> Array U8 -> Array U8 -> Result ErrMsg (Array U8);
@@ -18,9 +19,10 @@ type AeadDecryptFunc = Array U8 -> Array U8 -> Array U8 -> Array U8 -> Result Er
 type AEAD = unbox struct {
     encrypt_func: AeadEncryptFunc,
     decrypt_func: AeadDecryptFunc,
-    key_len: I64,
-    iv_len: I64,
-    tag_len: I64,
+    spec: AeadAlgorithmSpec,
+    //key_len: I64,
+    //iv_len: I64,
+    //tag_len: I64,
 };
 
 namespace AEAD {
@@ -29,35 +31,104 @@ namespace AEAD {
         match cipher_suite {
             __TLS_AES_128_GCM_SHA256() => ok $ AEAD::make_aes_gcm $ __AEAD_AES_128_GCM,
             __TLS_AES_256_GCM_SHA384() => ok $ AEAD::make_aes_gcm $ __AEAD_AES_256_GCM,
-//        __TLS_CHACHA20_POLY1305_SHA256() => ok $ AEAD::make_chacha20_poly1305,
+            __TLS_CHACHA20_POLY1305_SHA256() => ok $ AEAD::make_chacha20_poly1305 $ __AEAD_CHACHA20_POLY1305,
             _ => err $ "no matching AEAD algorithm found"
         }
     );
 
+    @key_len: AEAD -> I64 = |aead| aead.@spec.@k_len;
+    @iv_len: AEAD -> I64 = |aead| (
+        let spec = aead.@spec;
+        assert_eq_lazy(|_| "n_min and n_max mismatch", spec.@n_min, spec.@n_max) $ |_|
+        spec.@n_min
+    );
+    @tag_len: AEAD -> I64 = |aead| aead.@spec.@tag_len;
+
     make_aes_gcm: AeadAlgorithmSpec -> AEAD;
-    make_aes_gcm = |aes_gcm| AEAD {
-        encrypt_func: _aead_aes_gcm_encrypt(aes_gcm),
-        decrypt_func: _aead_aes_gcm_decrypt(aes_gcm),
-        key_len: aes_gcm.@k_len,
+    make_aes_gcm = |spec| AEAD {
+        encrypt_func: _aead_aes_gcm_encrypt(spec),
+        decrypt_func: _aead_aes_gcm_decrypt(spec),
+        spec: spec,
+        /*
+        key_len: spec.@k_len,
         iv_len: (
-            assert_eq_lazy(|_| "n_min and n_max mismatch", aes_gcm.@n_min, aes_gcm.@n_max) $ |_|
-            aes_gcm.@n_min
+            assert_eq_lazy(|_| "n_min and n_max mismatch", spec.@n_min, spec.@n_max) $ |_|
+            spec.@n_min
         ),
-        tag_len: aes_gcm.@tag_len
+        tag_len: spec.@tag_len
+        */
     };
 
-    // `aead.aead_encrypt(write_key, nonce, additional_data, plaintext)` encrypts a plaintext with additional data.
+    make_chacha20_poly1305: AeadAlgorithmSpec -> AEAD;
+    make_chacha20_poly1305 = |spec| AEAD {
+        encrypt_func: _chacha20_aead_encrypt(spec),
+        decrypt_func: _chacha20_aead_decrypt(spec),
+        spec: spec,
+        /*
+        key_len: spec.@k_len,
+        iv_len: (
+            assert_eq_lazy(|_| "n_min and n_max mismatch", spec.@n_min, spec.@n_max) $ |_|
+            spec.@n_min
+        ),
+        tag_len: spec.@tag_len
+        */
+    };
+
+    // Encrypts a plaintext with additional data.
     // It returns an encrypted data, or reports an error.
     aead_encrypt: Array U8 -> Array U8 -> Array U8 -> Array U8 -> AEAD -> Result ErrMsg (Array U8);
     aead_encrypt = |write_key, nonce, additional_data, plaintext, aead| (
-        (aead.@encrypt_func)(write_key, nonce, additional_data, plaintext)
+        let spec = aead.@spec;
+        if write_key.@size != spec.@k_len {
+            err $ "key length mismatch"
+        };
+        if plaintext.@size > spec.@p_max {
+            err $ "plaintext too long"
+        };
+        if additional_data.@size > spec.@a_max {
+            err $ "additional_data too long"
+        };
+        if nonce.@size < spec.@n_min {
+            err $ "nonce too short"
+        };
+        if nonce.@size > spec.@n_max {
+            err $ "nonce too long"
+        };
+        let encrypted = *(aead.@encrypt_func)(write_key, nonce, additional_data, plaintext);
+        if encrypted.@size > spec.@c_max {
+            err $ "ciphertext too long"
+        };
+        ok $ encrypted
     );
 
-    // `aead.aead_decrypt(peer_write_key, nonce, additional_data, encrypted)` decrypts an encrypted data.
+    // Decrypts an encrypted data.
     // It returns a plaintext, or reports an error.
     aead_decrypt: Array U8 -> Array U8 -> Array U8 -> Array U8 -> AEAD -> Result ErrMsg (Array U8);
     aead_decrypt = |peer_write_key, nonce, additional_data, encrypted, aead| (
-        (aead.@decrypt_func)(peer_write_key, nonce, additional_data, encrypted)
+        let spec = aead.@spec;
+        if peer_write_key.@size != spec.@k_len {
+            err $ "key length mismatch"
+        };
+        if encrypted.@size > spec.@c_max {
+            err $ "ciphertext too long"
+        };
+        if encrypted.@size < spec.@tag_len {
+            err $ "ciphertext too short"
+        };
+        if additional_data.@size > spec.@a_max {
+            err $ "additional_data too long"
+        };
+        if nonce.@size < spec.@n_min {
+            err $ "nonce too short"
+        };
+        if nonce.@size > spec.@n_max {
+            err $ "nonce too long"
+        };
+        let plaintext = *(aead.@decrypt_func)(peer_write_key, nonce, additional_data, encrypted);
+        if plaintext.@size > spec.@p_max {
+            err $ "plaintext too long"
+        };
+        ok $ plaintext
     );
 }
 
@@ -94,74 +165,35 @@ __AEAD_AES_256_GCM = __AEAD_AES_128_GCM.set_k_len(32);
 
 namespace AeadAesGcm {
 
-    // `aead.aead_encrypt(write_key, nonce, additional_data, plaintext)` encrypts a plaintext with additional data.
+    // Encrypts a plaintext with additional data.
     // It returns an encrypted data.
     _aead_aes_gcm_encrypt: AeadAlgorithmSpec -> AeadEncryptFunc;
-    _aead_aes_gcm_encrypt = |aead, write_key, nonce, additional_data, plaintext| (
-        if write_key.@size != aead.@k_len {
-            err $ "key length mismatch"
-        };
-        if plaintext.@size > aead.@p_max {
-            err $ "plaintext too long"
-        };
-        if additional_data.@size > aead.@a_max {
-            err $ "additional_data too long"
-        };
-        if nonce.@size < aead.@n_min {
-            err $ "nonce too short"
-        };
-        if nonce.@size > aead.@n_max {
-            err $ "nonce too long"
-        };
+    _aead_aes_gcm_encrypt = |spec, write_key, nonce, additional_data, plaintext| (
         let aes = AES::make(write_key);
         let cipher = _to_cipher(aes);
-        let len_t = aead.@tag_len * 8;
+        let len_t = spec.@tag_len * 8;
         let iv = nonce;
         let plaintext = plaintext;
         let auth_data = additional_data;
         let (ciphertext, tag) = gcm_ae(cipher, iv, plaintext, auth_data, len_t);
         let encrypted = ciphertext.append(tag);
-        if encrypted.@size > aead.@c_max {
-            err $ "ciphertext too long"
-        };
         ok $ encrypted
     );
 
-    // `aead.aead_decrypt(peer_write_key, nonce, additional_data, encrypted)` decrypts an encrypted data.
+    // Decrypts an encrypted data.
     // It returns a plaintext, or reports an error.
     _aead_aes_gcm_decrypt: AeadAlgorithmSpec -> AeadDecryptFunc;
-    _aead_aes_gcm_decrypt = |aead, peer_write_key, nonce, additional_data, encrypted| (
-        if peer_write_key.@size != aead.@k_len {
-            err $ "key length mismatch"
-        };
-        if encrypted.@size > aead.@c_max {
-            err $ "ciphertext too long"
-        };
-        if encrypted.@size < aead.@tag_len {
-            err $ "ciphertext too short"
-        };
-        if additional_data.@size > aead.@a_max {
-            err $ "additional_data too long"
-        };
-        if nonce.@size < aead.@n_min {
-            err $ "nonce too short"
-        };
-        if nonce.@size > aead.@n_max {
-            err $ "nonce too long"
-        };
+    _aead_aes_gcm_decrypt = |spec, peer_write_key, nonce, additional_data, encrypted| (
         let len_enc = encrypted.@size;
-        let tag = encrypted.get_sub(len_enc - aead.@tag_len, len_enc);
-        let ciphertext = encrypted.get_sub(0, len_enc - aead.@tag_len);
+        let tag = encrypted.get_sub(len_enc - spec.@tag_len, len_enc);
+        let ciphertext = encrypted.get_sub(0, len_enc - spec.@tag_len);
 
         let aes = AES::make(peer_write_key);
         let cipher = _to_cipher(aes);
-        let len_t = aead.@tag_len * 8;
+        let len_t = spec.@tag_len * 8;
         let iv = nonce;
         let auth_data = additional_data;
         let plaintext = *gcm_ad(cipher, iv, ciphertext, auth_data, tag, len_t);
-        if plaintext.@size > aead.@p_max {
-            err $ "plaintext too long"
-        };
         ok $ plaintext
     );
 }
@@ -181,8 +213,17 @@ __AEAD_CHACHA20_POLY1305 = AeadAlgorithmSpec {
 
 namespace AeadChaCha20Poly1305 {
     _chacha20_aead_encrypt: AeadAlgorithmSpec -> AeadEncryptFunc;
-    _chacha20_aead_encrypt = |aead, write_key, nonce, additional_data, plaintext| undefined("not impl");
+    _chacha20_aead_encrypt = |spec, write_key, nonce, additional_data, plaintext| (
+        let (ciphertext, tag) = ChaCha20::chacha20_aead_encrypt(additional_data, write_key, nonce, plaintext);
+        let encrypted = ciphertext.append(tag);
+        ok $ encrypted
+    );
 
     _chacha20_aead_decrypt: AeadAlgorithmSpec -> AeadDecryptFunc;
-    _chacha20_aead_decrypt = |aead, peer_write_key, nonce, additional_data, encrypted| undefined("not impl");
+    _chacha20_aead_decrypt = |spec, peer_write_key, nonce, additional_data, encrypted| (
+        let len_enc = encrypted.@size;
+        let tag = encrypted.get_sub(len_enc - spec.@tag_len, len_enc);
+        let ciphertext = encrypted.get_sub(0, len_enc - spec.@tag_len);
+        ChaCha20::chacha20_aead_decrypt(additional_data, peer_write_key, nonce, ciphertext, tag)
+    );
 }

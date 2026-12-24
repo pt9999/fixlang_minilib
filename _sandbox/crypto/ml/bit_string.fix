@@ -7,7 +7,7 @@
 //
 module Minilib.Encoding.BitString;
 
-import Character;
+import Minilib.Text.Bin;
 import Minilib.Text.Hex;
 
 // A type that reprensents a bit string.
@@ -23,11 +23,16 @@ type BitString = unbox struct {
 // - `size`: length (in bits) of a bit string
 make: Array U8 -> I64 -> BitString;
 make = |bytes, size| (
+    if !(0 <= size && size <= bytes.@size * 8) { undefined("invalid size") };
     let s = BitString {
         data: bytes, size
     };
     s.truncate(size)
 );
+
+// An empty bit string.
+empty: BitString;
+empty = BitString::zeros(0);
 
 // Creates a bit string of specified length, whose bits are all zeros.
 //
@@ -181,6 +186,14 @@ append_U64 = |v, len, s| (
     ).mod_size(add(len))
 );
 
+// Gets substring of a bit string as an unsigned 64bit integer.
+//
+// Currently `begin` and `end` must be multiple of 8, and `end - begin <= 64` must be hold.
+//
+// # Parameters
+// - `begin`: the begin index
+// - `end`: the end index
+// - `a`: a bit string
 get_sub_U64: I64 -> I64 -> BitString -> U64;
 get_sub_U64 = |begin, end, a| (
     if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub_U64: out of range") };
@@ -192,6 +205,14 @@ get_sub_U64 = |begin, end, a| (
     )
 );
 
+// Gets substring of a bit string.
+//
+// Currently `begin` and `end` must be multiple of 8.
+//
+// # Parameters
+// - `begin`: the begin index
+// - `end`: the end index
+// - `a`: a bit string
 get_sub: I64 -> I64 -> BitString -> BitString;
 get_sub = |begin, end, a| (
     if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub: out of range") };
@@ -203,6 +224,12 @@ get_sub = |begin, end, a| (
     }
 );
 
+// Calculates bitwise-XOR of two bit strings.
+// `a.@size` and `b.@size` must be equal.
+//
+// # Parameters
+// - `b`: another bit string
+// - `a`: a bit string
 bit_xor: BitString -> BitString -> BitString;
 bit_xor = |b, a| (
     if !(a.@size == b.@size) { undefined("BitString::bit_xor: not equal size") };
@@ -215,50 +242,18 @@ bit_xor = |b, a| (
 );
 
 // Converts a bit string to a binary string (for example "0110").
-//
-// # Parameters
-// - `s`: a bit string
-to_string_bin: BitString -> String;
-to_string_bin = |s| (
-   s.to_iter.to_string_bin
-);
+impl BitString: ToStringBin {
+    to_string_bin = |s| s.to_iter.to_array.to_string_bin;
+}
 
 // Converts a bit string from a binary string.
-//
-// # Parameters
-    // - `str`: a binary string, for example "0110". whitespaces are ignored.
-from_string_bin: String -> Result ErrMsg BitString;
-from_string_bin = |str| (
-    let arr: Array Bool = *str.Bits::from_string_bin;
-    pure $ BitString::from_iter $ arr.to_iter
-);
-
-// Iterators of bits.
-namespace Bits {
-    // Converts an iterator of bits to a binary string (for example "0110").
-    //
-    // # Parameters
-    // - `bits`: an iterator of bits
-    to_string_bin: [i: Iterator, Item i = Bool] i -> String;
-    to_string_bin = |bits| (
-        bits.map(|bit| if bit { "1" } else { "0" }).concat_iter
-    );
-
-    // Converts an array of bits from a binary string.
-    //
-    // # Parameters
-    // - `str`: a binary string, for example "0110". whitespaces are ignored.
-    from_string_bin: String -> Result ErrMsg (Array Bool);
+impl BitString: FromStringBin {
     from_string_bin = |str| (
-        str.to_iter_bytes.filter(|c| !is_space(c) && c != 0_U8)
-        .map(|c|
-            if c != '0' && c != '1' {
-                err $ "invalid binary digit: " + String::from_U8(c)
-            };
-            pure $ c == '1'
-        ).collect_m
+        let arr: Array Bool = *str.from_string_bin;
+        pure $ BitString::from_iter $ arr.to_iter
     );
 }
+
 
 namespace U64 {
     // An iterator type for U64 to bits conversion.
@@ -304,6 +299,14 @@ impl BitString: Eq {
 
 impl BitString: ToString {
     to_string = |a| "BitString{" + a.@data.to_string_hex + ", " + a.@size.to_string + "}";
+}
+
+impl BitString: Zero {
+    zero = empty;
+}
+
+impl BitString: Add {
+    add = |a, b| a.append(b);
 }
 
 impl BitString: FromBytes {

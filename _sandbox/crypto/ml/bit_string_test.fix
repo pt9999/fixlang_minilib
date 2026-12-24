@@ -7,6 +7,11 @@ import Minilib.Text.Bin;
 //import Minilib.Text.Hex;
 import Minilib.Testing.UnitTest;
 
+erase_spaces: String -> String;
+erase_spaces = |s| (
+    s.get_bytes.to_iter.filter(|c| !is_space(c) || c == 0_U8).to_array.from_bytes.as_ok
+);
+
 test_bitstring_make: TestCase;
 test_bitstring_make = (
     make_test("test_bitstring_make") $ |_|
@@ -19,16 +24,22 @@ test_bitstring_make = (
     pure()
 );
 
-test_bitstring_zeros_empty: TestCase;
-test_bitstring_zeros_empty = (
-    make_test("test_bitstring_zeros_empty") $ |_|
+test_bitstring_empty: TestCase;
+test_bitstring_empty = (
+    make_test("test_bitstring_empty") $ |_|
+    let s: BitString = empty;
+    assert_equal("eq", "", s.to_string_bin)
+);
+
+test_bitstring_zeros: TestCase;
+test_bitstring_zeros = (
+    make_test("test_bitstring_zeros") $ |_|
+    let s: BitString = zeros(0);
+    assert_equal("0", "", s.to_string_bin);;
     let s: BitString = zeros(3);
     assert_equal("3", "0 0 0".erase_spaces, s.to_string_bin);;
     let s: BitString = zeros(9);
-    assert_equal("9", "0 0 0 0 0 0 0 0 0".erase_spaces, s.to_string_bin);;
-    let s: BitString = empty;
-    assert_equal("0", "".erase_spaces, s.to_string_bin);;
-    pure()
+    assert_equal("9", "0 0 0 0 0 0 0 0 0".erase_spaces, s.to_string_bin)
 );
 
 test_bitstring_get_bits: TestCase;
@@ -67,18 +78,32 @@ test_bitstring_get_set = (
     assert_equal("eq", "1 0 1 0 1 1".erase_spaces, s.to_string_bin)
 );
 
+test_bitstring_push_back: TestCase;
+test_bitstring_push_back = (
+    make_test("test_bitstring_push_back") $ |_|
+    let str = "1 0 0 0 1 1";
+    let s: BitString = *str.from_string_bin.from_result;
+    range(0, 16).fold_m(
+        (str, s), |i, (str, s)|
+        let s = s.push_back(i % 2 == 0);
+        let str = str + if i % 2 == 0 { "1" } else { "0" };
+        assert_equal("eq", str.erase_spaces, s.to_string_bin);;
+        pure $ (str, s)
+    ).forget
+);
+
 test_bitstring_truncate: TestCase;
 test_bitstring_truncate = (
     make_test("test_bitstring_truncate") $ |_|
-    let b: BitString = [0x12, 0x34, 0x56, 0x78].map(u8).from_bytes.as_ok;
-    assert_equal("1 size", 32, b.@size);;
-    assert_equal("1 bytes", [0x12, 0x34, 0x56, 0x78].map(u8), b.to_bytes);;
-    let b = b.truncate(33);
-    assert_equal("2 size", 32, b.@size);;
-    assert_equal("2 bytes", [0x12, 0x34, 0x56, 0x78].map(u8), b.to_bytes);;
-    let b = b.truncate(18);
-    assert_equal("3 size", 18, b.@size);;
-    assert_equal("3 bytes", [0x12, 0x34, 0x02].map(u8), b.to_bytes);;
+    let s: BitString = [0x12, 0x34, 0x56, 0x78].map(u8).from_bytes.as_ok;
+    assert_equal("1 size", 32, s.@size);;
+    assert_equal("1 bytes", [0x12, 0x34, 0x56, 0x78].map(u8), s.to_bytes);;
+    let s = s.truncate(33);
+    assert_equal("2 size", 32, s.@size);;
+    assert_equal("2 bytes", [0x12, 0x34, 0x56, 0x78].map(u8), s.to_bytes);;
+    let s = s.truncate(18);
+    assert_equal("3 size", 18, s.@size);;
+    assert_equal("3 bytes", [0x12, 0x34, 0x02].map(u8), s.to_bytes);;
     pure()
 );
 
@@ -108,53 +133,6 @@ test_bitstring_append = (
     )
 );
 
-test_bitstring_get_sub_U64: TestCase;
-test_bitstring_get_sub_U64 = (
-    let bytes = Array::from_map(256, |i| i.u8);
-    make_table_test("test_bitstring_get_sub_U64",
-        [
-            (0x20, 0x20, 0x0_U64),
-            (0x20, 0x28, 0x2726252423222120_U64),
-            (0x20, 0x23, 0x222120_U64),
-        ],
-        |(begin, end, expected)|
-        let s = BitString::make(bytes, 256*8);
-        let actual = s.get_sub_U64(begin*8, end*8);
-        assert_equal("eq", expected, actual)
-    )
-);
-
-test_bitstring_get_sub: TestCase;
-test_bitstring_get_sub = (
-    let bytes = Array::from_map(256, |i| i.u8);
-    make_table_test("test_bitstring_get_sub",
-        [
-            (0x20, 0x20, Array::from_map(0, |i| (i + 0x20).u8)),
-            (0x20, 0x23, Array::from_map(3, |i| (i + 0x20).u8)),
-            (0x20, 0x2c, Array::from_map(12, |i| (i + 0x20).u8)),
-        ],
-        |(begin, end, expected)|
-        let s = BitString::make(bytes, 256*8);
-        let expected = BitString::make(expected, expected.@size * 8);
-        let actual = s.get_sub(begin*8, end*8);
-        assert_equal("eq", expected, actual)
-    )
-);
-
-erase_spaces: String -> String;
-erase_spaces = |s| (
-    s.get_bytes.to_iter.filter(|c| !is_space(c) || c == 0_U8).to_array.from_bytes.as_ok
-);
-
-test_bitstring_from_to_string_bin: TestCase;
-test_bitstring_from_to_string_bin = (
-    make_test("test_bitstring_from_to_string_bin") $ |_|
-    let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
-    let s: BitString = *from_string_bin(str).from_result;
-    let str2 = s.to_string_bin;
-    assert_equal("eq", str.erase_spaces, str2)
-);
-
 test_bitstring_append_bits: TestCase;
 test_bitstring_append_bits = (
     make_test("test_bitstring_get_bits") $ |_|
@@ -169,6 +147,103 @@ test_bitstring_append_bits = (
     let actual = s.to_string_bin;
     assert_equal("eq", expected.erase_spaces, actual)
 );
+
+test_bitstring_append_U64: TestCase;
+test_bitstring_append_U64 = (
+    make_test("test_bitstring_append_U64") $ |_|
+    let u = 0xfedcba9876543210_U64;
+    // generic case
+    let str = "110010";
+    let s: BitString = *str.from_string_bin.from_result;
+    let s = s.append_U64(u, 64);
+    assert_equal("generic 1", str + u.to_string_bin, s.to_string_bin);;
+    let s = s.append_U64(0x05_U64, 3);
+    assert_equal("generic 2", str + u.to_string_bin + "101", s.to_string_bin);;
+    // optimized case
+    let s: BitString = BitString::make([0xaa_U8, 0x55_U8], 16);
+    let str = s.to_string_bin;
+    let s = s.append_U64(u, 64);
+    assert_equal("optimized 1", str + u.to_string_bin, s.to_string_bin);;
+    let s = s.append_U64(0xa6_U64, 8);
+    assert_equal("optimized 2", str + u.to_string_bin + "01100101", s.to_string_bin);;
+    pure()
+);
+
+test_bitstring_get_sub_U64_general: TestCase;
+test_bitstring_get_sub_U64_general = (
+    let bytes = Array::from_map(256, |i| i.u8);
+    make_table_test("test_bitstring_get_sub_U64_general",
+        [
+            (12, 12, 0x0_U64),
+            (12, 28, 0x3020_U64),
+            (12, 76, 0x9080706050403020_U64),
+        ],
+        |(begin, end, expected)|
+        let s = BitString::make(bytes, 256*8);
+        let actual = s.get_sub_U64(begin, end);
+        assert_equal("eq", expected, actual)
+    )
+);
+
+test_bitstring_get_sub_U64_optimized: TestCase;
+test_bitstring_get_sub_U64_optimized = (
+    let bytes = Array::from_map(256, |i| i.u8);
+    make_table_test("test_bitstring_get_sub_U64_optimized",
+        [
+            (0x20, 0x20, 0x0_U64),
+            (0x20, 0x28, 0x2726252423222120_U64),
+            (0x20, 0x23, 0x222120_U64),
+        ],
+        |(begin, end, expected)|
+        let s = BitString::make(bytes, 256*8);
+        let actual = s.get_sub_U64(begin*8, end*8);
+        assert_equal("eq", expected, actual)
+    )
+);
+
+test_bitstring_get_sub_general: TestCase;
+test_bitstring_get_sub_general = (
+    make_test("test_bitstring_get_sub_general") $ |_|
+    let str = "1 1 0 0 1 0 1 0" +
+              "0 0 0 1 1 0 1 0" +
+              "1 1 0 1 1 1 1 0" +
+              "1 0 0 1 1 0";
+    let s: BitString = *from_string_bin(str).from_result;
+    let a = s.get_sub(0, s.@size);
+    assert_equal("eq", str.erase_spaces, a.to_string_bin);;
+    let a = s.get_sub(4, 15);
+    assert_equal("eq", "1 0 1 0 0 0 0 1 1 0 1".erase_spaces, a.to_string_bin);;
+    let a = s.get_sub(11, 23);
+    assert_equal("eq", "1 1 0 1 0 1 1 0 1 1 1 1".erase_spaces, a.to_string_bin);;
+    pure()
+);
+
+test_bitstring_get_sub_optimized: TestCase;
+test_bitstring_get_sub_optimized = (
+    let bytes = Array::from_map(256, |i| i.u8);
+    make_table_test("test_bitstring_get_sub_optimized",
+        [
+            (0x20, 0x20, Array::from_map(0, |i| (i + 0x20).u8)),
+            (0x20, 0x23, Array::from_map(3, |i| (i + 0x20).u8)),
+            (0x20, 0x2c, Array::from_map(12, |i| (i + 0x20).u8)),
+        ],
+        |(begin, end, expected)|
+        let s = BitString::make(bytes, 256*8);
+        let expected = BitString::make(expected, expected.@size * 8);
+        let actual = s.get_sub(begin*8, end*8);
+        assert_equal("eq", expected, actual)
+    )
+);
+
+test_bitstring_from_to_string_bin: TestCase;
+test_bitstring_from_to_string_bin = (
+    make_test("test_bitstring_from_to_string_bin") $ |_|
+    let str = "1 1 0 0 1 0 1 0 0 0 0 1 1 0 1 0 1 1 0 1 1 1 1 0 1 0 0 1 1 0";
+    let s: BitString = *from_string_bin(str).from_result;
+    let str2 = s.to_string_bin;
+    assert_equal("eq", str.erase_spaces, str2)
+);
+
 
 test_bitstring_additive: TestCase;
 test_bitstring_additive = (
@@ -190,11 +265,11 @@ test_bitstring_additive = (
 test_bitstring_indexable: TestCase;
 test_bitstring_indexable = (
     make_test("test_bitstring_indexable") $ |_|
-    let b: BitString = [0x12, 0x34].map(u8).from_bytes.as_ok;
-    assert_equal("get 10", true, b[10].iget);;
-    assert_equal("get 11", false, b[11].iget);;
-    let b = b[9].iset(true);
-    assert_equal("set", [0x12, 0x36].map(u8), b.to_bytes);;
+    let s: BitString = [0x12, 0x34].map(u8).from_bytes.as_ok;
+    assert_equal("get 10", true, s[10].iget);;
+    assert_equal("get 11", false, s[11].iget);;
+    let s = s[9].iset(true);
+    assert_equal("set", [0x12, 0x36].map(u8), s.to_bytes);;
     pure()
 );
 
@@ -237,18 +312,21 @@ TEST[main];
 main: IO () = (
     [
         test_bitstring_make,
-        test_bitstring_zeros_empty,
+        test_bitstring_empty,
+        test_bitstring_zeros,
         test_bitstring_get_bits,
         test_bitstring_to_iter,
         test_bitstring_from_iter,
         test_bitstring_get_set,
         test_bitstring_truncate,
         test_bitstring_append,
-        test_bitstring_get_sub_U64,
-        test_bitstring_get_sub,
-        test_bitstring_from_to_string_bin,
-        test_bitstring_get_bits,
         test_bitstring_append_bits,
+        test_bitstring_append_U64,
+        test_bitstring_get_sub_U64_general,
+        test_bitstring_get_sub_U64_optimized,
+        test_bitstring_get_sub_general,
+        test_bitstring_get_sub_optimized,
+        test_bitstring_from_to_string_bin,
         test_bitstring_additive,
         test_bitstring_indexable,
         test_u64_from_bits,

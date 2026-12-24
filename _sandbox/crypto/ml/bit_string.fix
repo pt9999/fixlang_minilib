@@ -1,4 +1,3 @@
-//-------------------------------------
 // BitString
 //
 // Bit strings are strings whose elements are bits.
@@ -16,11 +15,14 @@ type BitString = unbox struct {
     size: I64,
 };
 
-// Creates a bit string from a byte array. (little endian)
+// Creates a bit string from a byte array.
+// Bits are converted in little endian (from LSB to MSB).
+//
+// `size` must be in range: `0 <= size && size <= bytes.@size * 8`.
 //
 // # Parameters
 // - `bytes`: a byte array
-// - `size`: length (in bits) of a bit string
+// - `size`: length (in bits) of a bit string.
 make: Array U8 -> I64 -> BitString;
 make = |bytes, size| (
     if !(0 <= size && size <= bytes.@size * 8) { undefined("invalid size") };
@@ -77,7 +79,8 @@ from_iter = |bits| BitString::zeros(0).append_bits(bits);
 get: I64 -> BitString -> Bool;
 get = |i, s| (
     if !(0 <= i && i < s.@size) { undefined("index out of range: (i, size)=" + (i, s.@size).to_string) };
-    s[^data][i/8].iget.bit_and(1_U8.shift_left((i%8).u8)) != 0_U8
+    let mask = 1_U8.shift_left((i%8).u8);
+    s.@data.@(i/8).bit_and(mask) != 0_U8
 );
 
 // Sets i-th bit.
@@ -89,10 +92,10 @@ get = |i, s| (
 set: I64 -> Bool -> BitString -> BitString;
 set = |i, bit, s| (
     if !(0 <= i && i < s.@size) { undefined("index out of range: (i, size)=" + (i, s.@size).to_string) };
-    s[^data][i/8].imod(|byte|
+    s.mod_data(mod(i/8, |byte|
         let mask = 1_U8.shift_left((i%8).u8);
         if bit { byte.bit_or(mask) } else { byte.bit_and(mask.bit_not) }
-    )
+    ))
 );
 
 // Appends a bit after a bit string.
@@ -166,18 +169,17 @@ append_bits = |bits, s| (
 //
 // `s.append_U64(v, len)` concatenates `v` as a bits of length `len` after `s`.
 //
-// # Bugs
-// Current implementation only supports following input:
-// - length of `s` must be multiple of 8
-// - `len` must be multiple of 8
-//
 // # Parameters
 // - `v`: an unsigned integer, which is converted to bits and appended to `s`
 // - `len`: a bit length with which `v` is converted to bits
 // - `s`: a bit string
 append_U64: U64 -> I64 -> BitString -> BitString;
 append_U64 = |v, len, s| (
-    if s.@size % 8 != 0 || len % 8 != 0 { undefined("not implmented") };
+    if s.@size % 8 != 0 || len % 8 != 0 {
+        // general case (maybe slow)
+        s.append_bits(v.to_bits(len))
+    };
+    // optimized
     s.mod_data(|data|
         range_step(0, len, 8).fold(
             data, |i, data|
@@ -188,8 +190,6 @@ append_U64 = |v, len, s| (
 
 // Gets substring of a bit string as an unsigned 64bit integer.
 //
-// Currently `begin` and `end` must be multiple of 8, and `end - begin <= 64` must be hold.
-//
 // # Parameters
 // - `begin`: the begin index
 // - `end`: the end index
@@ -198,7 +198,11 @@ get_sub_U64: I64 -> I64 -> BitString -> U64;
 get_sub_U64 = |begin, end, a| (
     if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub_U64: out of range") };
     if !(end - begin <= 64) { undefined("get_sub_U64: more than 64 bits: " + (begin, end).to_string) };
-    if !(begin % 8 == 0 && end % 8 == 0) { undefined("get_sub_U64: currently only byte boundary is supported") };
+    if !(begin % 8 == 0 && end % 8 == 0) {
+        // general case (maybe slow)
+        a.get_bits(begin, end).U64::from_bits(end - begin)
+    };
+    // optimized
     range_step(end / 8 - 1, begin / 8 - 1, -1).fold(
         0_U64, |i, v|
         v.shift_left(8_U64).bit_or(a.@data.@(i).u64)
@@ -207,8 +211,6 @@ get_sub_U64 = |begin, end, a| (
 
 // Gets substring of a bit string.
 //
-// Currently `begin` and `end` must be multiple of 8.
-//
 // # Parameters
 // - `begin`: the begin index
 // - `end`: the end index
@@ -216,8 +218,12 @@ get_sub_U64 = |begin, end, a| (
 get_sub: I64 -> I64 -> BitString -> BitString;
 get_sub = |begin, end, a| (
     if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub: out of range") };
-    if !(begin % 8 == 0 && end % 8 == 0) { undefined("get_sub: currently only byte boundary is supported") };
     if begin == 0 && end == a.@size { a };
+    if !(begin % 8 == 0 && end % 8 == 0) {
+        // general case (maybe slow)
+        BitString::from_iter(a.get_bits(begin, end))
+    };
+    // optimized
     BitString {
         data: a.@data.get_sub(begin / 8, end / 8),
         size: end - begin
@@ -256,27 +262,15 @@ impl BitString: FromStringBin {
 
 
 namespace U64 {
-    // An iterator type for U64 to bits conversion.
-    type U64BitIterator = unbox struct {
-        v: U64,
-        len: I64,
-    };
-    impl U64BitIterator: Iterator {
-        type Item U64BitIterator = Bool;
-        advance = |U64BitIterator { v, len }| (
-            if len <= 0 { none() };
-            some $ (U64BitIterator { v: v.shift_right(1_U64), len: len - 1 },
-                    v.bit_and(1_U64) != 0_U64)
-        );
-    }
-
     // Converts an unsigned integer to bits.
     //
     // # Parameters
     // - `len`: length of bits
     // - `v`: an unsigned integer
     to_bits: [?o: Iterator, Item ?o = Bool] I64 -> U64 -> ?o;
-    to_bits = |len, v| U64BitIterator { v, len };
+    to_bits = |len, v| range(0, len).map(|i|
+        v.bit_and(1_U64.shift_left(i.u64)) != 0_U64
+    );
 
     // Converts an unsigned integer from
     //
@@ -285,10 +279,11 @@ namespace U64 {
     // - `bits`: an iterator of bits
     from_bits: [i: Iterator, Item i = Bool] I64 -> i -> U64;
     from_bits = |len, bits| (
-        bits.zip(count_up(0)).loop_iter(
-            0_U64, |(bit, i), v|
-            if i >= len || i >= 64 { break $ v };
-            continue $ if bit { v.bit_or(1_U64.shift_left(i.u64)) } else { v }
+        bits.take(min(len, 64))
+        .enumerate
+        .fold(
+            0_U64, |(i, bit), v|
+            if bit { v.bit_or(1_U64.shift_left(i.u64)) } else { v }
         )
     );
 }

@@ -23,11 +23,17 @@ type BitString = unbox struct {
 // # Parameters
 // - `bytes`: a byte array
 // - `size`: length (in bits) of a bit string.
+//
+// # Example
+// ```fix
+// let s: BitString = BitString::make([0xf1_U8, 0x15_U8], 13);
+// assert_eq(|_|"", "1000111110101", s.to_string)
+// ```
 make: Array U8 -> I64 -> BitString;
 make = |bytes, size| (
     if !(0 <= size && size <= bytes.@size * 8) { undefined("invalid size") };
     let s = BitString {
-        data: bytes, size
+        data: bytes, size: bytes.@size * 8
     };
     s.truncate(size)
 );
@@ -40,6 +46,12 @@ empty = BitString::zeros(0);
 //
 // # Parameters
 // - `size`: length (in bits) of a bit string
+//
+// # Example
+// ```fix
+// let s: BitString = BitString::zeros(5);
+// assert_eq(|_|"", "00000", s.to_string)
+// ```
 zeros: I64 -> BitString;
 zeros = |size| (
     let data = Array::fill((size+7)/8, 0_U8);
@@ -52,6 +64,13 @@ zeros = |size| (
 // - `begin`: the beginning of the range
 // - `end`: the end of the range
 // - `s`: a bit string
+//
+// # Example
+// ```fix
+// let s: BitString = from_string("01010010").as_ok;
+// let iter = s.get_bits(3, 7);
+// assert_eq(|_|"", [true, false, false, true], iter.to_array)
+// ```
 get_bits: [?o: Iterator, Item ?o = Bool] I64 -> I64 -> BitString -> ?o;
 get_bits = |begin, end, s| (
     range(begin, end).map(|i| s.get(i))
@@ -61,6 +80,13 @@ get_bits = |begin, end, s| (
 //
 // # Parameters
 // - `s`: a bit string
+//
+// # Example
+// ```fix
+// let s: BitString = from_string("01011").as_ok;
+// let iter = s.to_iter;
+// assert_eq(|_|"", [false, true, false, true, true], iter.to_array)
+// ```
 to_iter: [?o: Iterator, Item ?o = Bool] BitString -> ?o;
 to_iter = |s| s.get_bits(0, s.@size);
 
@@ -68,6 +94,12 @@ to_iter = |s| s.get_bits(0, s.@size);
 //
 // # Parameters
 // - `bits`: an iterator of Bool
+//
+// # Example
+// ```fix
+// let s: BitString = from_iter([false, true, false, true, true].to_iter);
+// assert_eq(|_|"", "01011", s.to_string)
+// ```
 from_iter: [i: Iterator, Item i = Bool] i -> BitString;
 from_iter = |bits| BitString::zeros(0).append_bits(bits);
 
@@ -76,6 +108,13 @@ from_iter = |bits| BitString::zeros(0).append_bits(bits);
 // # Parameters
 // - `i`: index
 // - `s`: a bit string
+//
+// # Example
+// ```fix
+// let s: BitString = from_string("01011").as_ok;
+// assert_eq(|_|"", false, s.get(2));;
+// assert_eq(|_|"", true, s.get(3))
+// ```
 get: I64 -> BitString -> Bool;
 get = |i, s| (
     if !(0 <= i && i < s.@size) { undefined("index out of range: (i, size)=" + (i, s.@size).to_string) };
@@ -89,6 +128,13 @@ get = |i, s| (
 // - `i`: index
 // - `bit`: a bit
 // - `s`: a bit string
+//
+// # Example
+// ```fix
+// let s: BitString = from_string("01011").as_ok;
+// let s = s.set(2, true).set(4, false);
+// assert_eq(|_|"", "01110", s.to_string)
+// ```
 set: I64 -> Bool -> BitString -> BitString;
 set = |i, bit, s| (
     if !(0 <= i && i < s.@size) { undefined("index out of range: (i, size)=" + (i, s.@size).to_string) };
@@ -103,6 +149,13 @@ set = |i, bit, s| (
 // # Parameters
 // - `bit`: a bit
 // - `s`: a bit string
+//
+// # Example
+// ```fix
+// let s: BitString = from_string("01011").as_ok;
+// let s = s.push_back(false).push_back(true);
+// assert_eq(|_|"", "0101101", s.to_string)
+// ```
 push_back: Bool -> BitString -> BitString;
 push_back = |bit, s| (
     let s = if s.@size >= s.@data.@size * 8 { s.mod_data(push_back(0_U8)) } else { s };
@@ -115,14 +168,27 @@ push_back = |bit, s| (
 // # Parameters
 // - `size`: length (in bits) of a bit string
 // - `s`: a bit string
+//
+// # Example
+// ```fix
+// let s: BitString = from_string("0101101").as_ok;
+// let s = s.truncate(5);
+// assert_eq(|_|"", "01011", s.to_string)
+// ```
 truncate: I64 -> BitString -> BitString;
 truncate = |n, s| (
     if n < 0 { undefined("n must be non-negative") };
     if n >= s.@size { s };
-    let data = s.@data.truncate((n+7)/8);
-    let r = n % 8;
-    let data = if r > 0 { data.mod(data.@size - 1, bit_and((1.shift_left(r) - 1).u8)) } else { data };
-    BitString { data, size: n }
+    let s = s.mod_data(truncate((n+7)/8)).set_size(n);
+    s._clear_padding_bits
+);
+
+_clear_padding_bits: BitString -> BitString;
+_clear_padding_bits = |s| (
+    let r = s.@size % 8;
+    if r == 0 { s };
+    let mask = (1.shift_left(r) - 1).u8;
+    s.mod_data(|data| data.mod(data.@size - 1, bit_and(mask)))
 );
 
 // Concatenates two bit strings into one.
@@ -132,6 +198,14 @@ truncate = |n, s| (
 // # Parameters
 // - `b`: a bit string which is concatenated after `a`.
 // - `a`: a bit string
+//
+// # Example
+// ```fix
+// let s1: BitString = from_string("01011").as_ok;
+// let s2: BitString = from_string("0001").as_ok;
+// let s = s1.append(s2);
+// assert_eq(|_|"", "010110001", s.to_string)
+// ```
 append: BitString -> BitString -> BitString;
 append = |b, a| (
     let r = a.@size % 8;
@@ -160,19 +234,34 @@ append = |b, a| (
 // # Parameters
 // - `bits`: an iterator of Bool
 // - `s`: a bit string
+//
+// # Examples
+// ```fix
+// let s: BitString = from_string("01011").as_ok;
+// let s = s.append_bits([false, false, true].to_iter);
+// assert_eq(|_|"", "01011001", s.to_string)
+// ```
 append_bits: [i: Iterator, Item i = Bool] i -> BitString -> BitString;
 append_bits = |bits, s| (
     bits.fold(s, push_back)
 );
 
-// Converts an unsigned integer to bits of specified length, and append it to a bit string.
+// Converts an integer to bits of specified length,
+// and append it to a bit string.
 //
-// `s.append_U64(v, len)` concatenates `v` as a bits of length `len` after `s`.
+// Integers are converted in little endian (from LSB to MSB).
 //
 // # Parameters
 // - `v`: an unsigned integer, which is converted to bits and appended to `s`
 // - `len`: a bit length with which `v` is converted to bits
 // - `s`: a bit string
+//
+// # Examples
+// ```fix
+// let s: BitString = from_string("01011").as_ok;
+// let s = s.append_U64(0x32_U64, 6);
+// assert_eq(|_|"", "01011010011", s.to_string)
+// ```
 append_U64: U64 -> I64 -> BitString -> BitString;
 append_U64 = |v, len, s| (
     if s.@size % 8 != 0 || len % 8 != 0 {
@@ -190,10 +279,19 @@ append_U64 = |v, len, s| (
 
 // Gets substring of a bit string as an unsigned 64bit integer.
 //
+// Integers are converted in little endian (from LSB to MSB).
+//
 // # Parameters
 // - `begin`: the begin index
 // - `end`: the end index
 // - `a`: a bit string
+//
+// # Examples
+// ```fix
+// let s: BitString = from_string("01011010011").as_ok;
+// let v: U64 = s.get_sub_U64(3, 10);
+// assert_eq(|_|"", 0x4b_U64, v)
+// ```
 get_sub_U64: I64 -> I64 -> BitString -> U64;
 get_sub_U64 = |begin, end, a| (
     if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub_U64: out of range") };
@@ -215,6 +313,13 @@ get_sub_U64 = |begin, end, a| (
 // - `begin`: the begin index
 // - `end`: the end index
 // - `a`: a bit string
+//
+// # Examples
+// ```fix
+// let s: BitString = from_string("01011010011").as_ok;
+// let s = s.get_sub(3, 10);
+// assert_eq(|_|"", "1101001", s.to_string)
+// ```
 get_sub: I64 -> I64 -> BitString -> BitString;
 get_sub = |begin, end, a| (
     if !(0 <= begin && begin <= end && end <= a.@size) { undefined("get_sub: out of range") };
@@ -230,26 +335,92 @@ get_sub = |begin, end, a| (
     }
 );
 
+_map2: (U8 -> U8 -> U8) -> BitString -> BitString -> BitString;
+_map2 = |f, a, b| (
+    if !(a.@size == b.@size) { undefined("BitString::_map: not equal size") };
+    a.mod_data(|data|
+        range(0, data.@size).fold(
+            data, |i, data|
+            data.mod(i, |a_i| f(a_i, b.@data.@(i)))
+        )
+    )
+);
+
+// Calculates bitwise-AND of two bit strings.
+// `a.@size` and `b.@size` must be equal.
+//
+// # Parameters
+// - `b`: another bit string
+// - `a`: a bit string
+//
+// # Examples
+// ```fix
+// let s1: BitString = from_string("0101").as_ok;
+// let s2: BitString = from_string("0011").as_ok;
+// let s = s1.bit_and(s2);
+// assert_eq(|_|"", "0001", s.to_string)
+// ```
+bit_and: BitString -> BitString -> BitString;
+bit_and = |b, a| _map2(bit_and, a, b);
+
+// Calculates bitwise-AND of two bit strings.
+// `a.@size` and `b.@size` must be equal.
+//
+// # Parameters
+// - `b`: another bit string
+// - `a`: a bit string
+//
+// # Examples
+// ```fix
+// let s1: BitString = from_string("0101").as_ok;
+// let s2: BitString = from_string("0011").as_ok;
+// let s = s1.bit_or(s2);
+// assert_eq(|_|"", "0111", s.to_string)
+// ```
+bit_or: BitString -> BitString -> BitString;
+bit_or = |b, a| _map2(bit_or, a, b);
+
 // Calculates bitwise-XOR of two bit strings.
 // `a.@size` and `b.@size` must be equal.
 //
 // # Parameters
 // - `b`: another bit string
 // - `a`: a bit string
+//
+// # Examples
+// ```fix
+// let s1: BitString = from_string("0101").as_ok;
+// let s2: BitString = from_string("0011").as_ok;
+// let s = s1.bit_xor(s2);
+// assert_eq(|_|"", "0110", s.to_string)
+// ```
 bit_xor: BitString -> BitString -> BitString;
-bit_xor = |b, a| (
-    if !(a.@size == b.@size) { undefined("BitString::bit_xor: not equal size") };
-    a.mod_data(|data|
-        range(0, data.@size).fold(
-            data, |i, data|
-            data.mod(i, bit_xor(b.@data.@(i)))
-        )
-    )
-);
+bit_xor = |b, a| _map2(bit_xor, a, b);
 
-// Converts a bit string to a binary string (for example "0110").
-impl BitString: ToStringBin {
-    to_string_bin = |s| s.to_iter.to_array.to_string_bin;
+// Calculates bitwise-NOT of a bit string.
+//
+// # Parameters
+// - `a`: a bit string
+//
+// # Examples
+// ```fix
+// let s: BitString = from_string("0101001").as_ok;
+// let s = s.bit_not;
+// assert_eq(|_|"", "1010110", s.to_string)
+// ```
+bit_not: BitString -> BitString;
+bit_not = |a| a.mod_data(map(bit_not))._clear_padding_bits;
+
+impl BitString: Eq {
+    eq = |a, b| a.@data == b.@data && a.@size == b.@size;
+}
+
+impl BitString: FromString {
+    from_string = from_string_bin;
+}
+
+impl BitString: ToString {
+    to_string = to_string_bin;
 }
 
 // Converts a bit string from a binary string.
@@ -260,7 +431,39 @@ impl BitString: FromStringBin {
     );
 }
 
+// Converts a bit string to a binary string (for example "0110").
+impl BitString: ToStringBin {
+    to_string_bin = |s| s.to_iter.to_array.to_string_bin;
+}
 
+impl BitString: FromBytes {
+    from_bytes = |bytes| ok $ BitString::make(bytes, bytes.@size * 8);
+}
+
+impl BitString: ToBytes {
+    to_bytes = |bstr| bstr.@data;
+}
+
+impl BitString: Zero {
+    zero = empty;
+}
+
+impl BitString: Add {
+    add = |a, b| a.append(b);
+}
+
+impl BitString: Indexable {
+    type Index BitString = I64;
+    type Elem BitString = Bool;
+    act_at_index = |i, f, bstr| (
+        let v = bstr.get(i);
+        f(v).map(|v|
+            bstr.set(i, v)
+        )
+    );
+}
+
+// Helpers
 namespace U64 {
     // Converts an unsigned integer to bits in little endian.
     //
@@ -287,39 +490,3 @@ namespace U64 {
         )
     );
 }
-
-impl BitString: Eq {
-    eq = |a, b| a.@data == b.@data && a.@size == b.@size;
-}
-
-impl BitString: ToString {
-    to_string = |a| "BitString{" + a.@data.to_string_hex + ", " + a.@size.to_string + "}";
-}
-
-impl BitString: Zero {
-    zero = empty;
-}
-
-impl BitString: Add {
-    add = |a, b| a.append(b);
-}
-
-impl BitString: FromBytes {
-    from_bytes = |bytes| ok $ BitString::make(bytes, bytes.@size * 8);
-}
-
-impl BitString: ToBytes {
-    to_bytes = |bstr| bstr.@data;
-}
-
-impl BitString: Indexable {
-    type Index BitString = I64;
-    type Elem BitString = Bool;
-    act_at_index = |i, f, bstr| (
-        let v = bstr.get(i);
-        f(v).map(|v|
-            bstr.set(i, v)
-        )
-    );
-}
-

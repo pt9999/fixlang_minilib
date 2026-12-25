@@ -1,16 +1,67 @@
+// Compose two functors into one.
+//
+// Typically, for a type wrapped in two functors (such as `Array (Option I64)`)
+// you would need to call `map(map(f))` to apply a function `f` to each element.
+//
+// However, by using the Compose functor,
+// you can apply a function `f` to each element simply by calling `map(f)`.
+//
+// # Examples
+// ```fix
+// // Without the Compose functor, you would need to call `map(map(f))`.
+// let arr: Array (Option I64) = [some(1), some(2), none()];
+// let arr = arr.map(map(add(10)));
+// assert_eq(|_|"", [some(11), some(12), none()], arr);;
+//
+// // With the Compose functor, you only need to call `map(f)`.
+// let arr: Compose Array Option I64 = Compose::make $ [some(1), some(2), none()];
+// let arr = arr.map(add(10));
+// assert_eq(|_|"", [some(11), some(12), none()], arr.@data)
+// ```
+//
+// You can create a nested Compose functor.
+// ```fix
+// let arr: Compose Array (Compose Option Array) I64 =
+//   [some([1, 2]), some([4, 5]), none()].map(Compose::make).Compose::make;
+// let arr = arr.map(add(10));
+// assert_eq(|_|"", [some([11, 12]), some([14, 15]), none()], arr.run_compose.map(run_compose))
+// ```
 module Minilib.Functor.Compose;
 
 import Minilib.Common.Common;
 import Minilib.Trait.Traversable;
-import Minilib.Trait.Applicative;
 
+// Composed functor.
 type [f: * -> *, g: * -> *] Compose f g a = unbox struct {
     data: f (g a)
 };
 
+// Compose a functor from two functors.
+//
+// # Parameters
+// - `fga`: a value wrapped in two functors
+//
+// # Example
+// ```fix
+// // Creates `Compose Array Option I64`.
+// let arr = Compose::make $ [some(1), some(2), none()];
+// # pure()
+// ```
 make: [f: * -> *, g: * -> *] f (g a) -> Compose f g a;
 make = |fga| Compose { data: fga };
 
+// Decompose a composed functor into two functors.
+//
+// This function is synonym of `@data`.
+//
+// # Parameters
+// - `comp`: a composed functor
+//
+// # Example
+// ```fix
+// let opt = Compose::make $ some $ [1, 2, 3];
+// assert_eq(|_|"", some $ [11, 12, 13], opt.map(add(10)).run_compose)
+// ```
 run_compose: [f: * -> *, g: * -> *] Compose f g a -> f (g a);
 run_compose = @data;
 
@@ -18,37 +69,20 @@ impl [f: Functor, g: Functor] Compose f g: Functor {
     map = |h, comp| Compose::make $ comp.run_compose.map(map(h));
 }
 
-impl [f: Applicative, g: Applicative] Compose f g: Applicative {
-    pure_a: a -> Compose f g a = |a| (
-        Compose::make $ pure_a $ pure_a $ a
-    );
-    app_a: Compose f g (a -> b) -> Compose f g a -> Compose f g b = |ch, ca| (
-        Compose::make $ (
-            let fgh: f (g (a -> b)) = ch.run_compose;
-            let fgk: f (g a -> g b) = fgh.map_a(
-                |gab: g (a -> b), ga: g a| ga.app_a(gab)
-            );
-            let fga: f (g a) = ca.run_compose;
-            fga.app_a(fgk)
-        )
-    );
-}
-
-/*
-    NOTE: `Compose f g` is generally not a monad.
-    Because `bind` must be implmented such as
-    `(a -> f (g b)) -> f (g a) -> f (g b)`, but simple mapping results in
-    `f (g (f (g b))`.
-    If f and g are transposable, ie. there is a function of type `g (f x) -> f (g x)`,
-    the above can be `f (f (g (g b)))`, so `bind` can be implemented using `flatten`.
-    If g is traversable, above condition holds.
-*/
-
 impl [f: Monad, g: Monad, g: Traversable] Compose f g: Monad {
     pure: a -> Compose f g a = |a| (
         Compose::make $ pure $ pure $ a
     );
     bind: (a -> Compose f g b) -> Compose f g a -> Compose f g b = |h, comp| (
+        /*
+            NOTE: `Compose f g` is generally not a monad.
+            Because `bind` must be implmented such as
+            `(a -> f (g b)) -> f (g a) -> f (g b)`, but simple mapping results in
+            `f (g (f (g b))`.
+            If f and g are transposable, ie. there is a function of type `g (f x) -> f (g x)`,
+            the above can be `f (f (g (g b)))`, so `bind` can be implemented using `flatten`.
+            If g is traversable, above condition holds.
+        */
         Compose::make $ do {
             let fga: f (g a) = comp.run_compose;
             let ga: g a = *fga;
@@ -62,24 +96,6 @@ impl [f: Monad, g: Monad, g: Traversable] Compose f g: Monad {
             let gb: g b = ggb.bind(id);
             pure $ gb
         }
-/*
-        Compose::make $ do {
-            let h: a -> Compose f g b = h;
-            let fga: f (g a) = comp.run_compose;
-            let fgb: f (g (f (g b))) = fga.bind(|ga: g a|
-                 let gfgb = ga.bind(|a|
-                    let comp_b: Compose f g b = h(a);
-                    let fgb: f (g b) = comp_b.run_compose;
-                    pure $ fgb
-                ) : g (f (g b));
-                pure $ gfgb
-            );
-            let fgb: f (f (g (g b))) = fgb.bind(sequence >> pure);
-            let fgb: f (g (g b)) = fgb.bind(|x|x);
-            let fgb: f (g b) = fgb.bind(bind(|x|x) >> pure);
-            fgb
-        }
-*/
     );
 }
 

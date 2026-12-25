@@ -12,13 +12,13 @@ test: test-applicative test-array-t test-compose test-const \
 		test-svar test-traversable-a test-yield test-yield-t test-misc
 
 test-applicative:
-	$(FIX_RUN) -f applicative.fix -f applicative_test.fix
+	$(FIX_RUN) -f applicative.fix -f applicative_test.fix -f compose.fix 
 
 test-array-t:
 	$(FIX_RUN) -f array_t.fix -f array_t_test.fix
 
 test-compose:
-	$(FIX_RUN) -f compose.fix -f compose_test.fix -f applicative.fix
+	$(FIX_RUN) -f compose.fix -f compose_test.fix
 
 test-const:
 	$(FIX_RUN) -f const.fix -f const_test.fix
@@ -56,7 +56,7 @@ test-svar:
 	$(FIX_RUN) -f svar_example.fix
 
 test-traversable-a:
-	$(FIX_RUN) -f traversable_a.fix -f traversable_a_test.fix -f applicative.fix
+	$(FIX_RUN) -f traversable_a.fix -f traversable_a_test.fix -f applicative.fix -f compose.fix
 
 test-unlift-io:
 	$(FIX_RUN) -f unlift_io.fix -f unlift_io_test.fix

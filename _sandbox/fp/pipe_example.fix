@@ -1,0 +1,90 @@
+module Main;
+
+import Minilib.Monad.Pipe;
+import Minilib.Common.Common;
+import Minilib.Common.IteratorEx;
+import Minilib.Trait.Traversable;
+import Minilib.Testing.UnitTest;
+
+repeat_m: [m: Monad] m a -> m a;
+repeat_m = |ma| ma;; repeat_m(ma);
+
+TEST[example1];
+example1: IO ();
+example1 = (
+    let pipe1: Pipe Void (Option I64) () = do {
+        write(some(3));; write(some(1));; write(some(4))
+    };
+    let pipe2: Pipe (Option I64) I64 () = ().apply $ fix $ |pipe2, _| (
+        match *read {
+            none() => pure(),
+            some(x) => write(x);; pipe2()
+        }
+    );
+    assert_eq(|_|"", [3, 1, 4], pipe1.then(pipe2).to_array)
+);
+
+TEST[example1b];
+example1b: IO ();
+example1b = (
+    let pipe: Pipe I64 (I64, I64) () = repeat_m $ do {
+        write((*read, *read))
+    };
+    let xs = Pipe::from_iter(count_up(0)).then(pipe).take(3).to_array;
+    assert_eq(|_|"", [(0, 1), (2, 3), (4, 5)], xs)
+);
+
+my_pipe1: Pipe Void I64 ();
+my_pipe1 = (
+    loop_m(
+        0, |i|
+        write(i);;
+        continue_m $ i + 1
+    )
+);
+
+my_pipe2: Pipe I64 (I64, I64) ();
+my_pipe2 = (
+    loop_m(
+        (), |_|
+        let a: I64 = *read;
+        let b: I64 = *read;
+        write((a,a));;
+        write((b,b));;
+        write((a,b)).when((a + b) % 7 != 0);;
+        continue_m $ ()
+    )
+);
+
+my_pipe3: Pipe (I64, I64) (Array (I64, I64)) ();
+my_pipe3 = (
+    loop_m(
+        (), |_|
+        let a: (I64, I64) = *read;
+        let b: (I64, I64) = *read;
+        if b.@0 % 10 < 3 {
+            write([a, b])
+        } else {
+            write([a, a]);;
+            write([b, b])
+        };;
+        continue_m $ ()
+    )
+);
+
+TEST[example2];
+example2: IO ();
+example2 = (
+    let pipe: Pipe Void (Array (I64, I64)) () = my_pipe1.then(my_pipe2).then(my_pipe3);
+    println(pipe.to_string);;
+    let xs = pipe.drop(1000000).take(20).to_array;
+    println(xs.to_string);;
+    pure()
+);
+
+main: IO () = (
+    example1;;
+    example1b;;
+    example2;;
+    pure()
+);

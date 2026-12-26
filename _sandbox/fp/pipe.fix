@@ -15,6 +15,16 @@ type Void = box union {
 };
 
 namespace Pipe {
+    // Converts an iterator to a pipe.
+    //
+    // # Parameters
+    // - `iter`: an iterator
+    //
+    // # Example
+    // ```fix
+    // let pipe: Pipe _ _ _ = range(0, 3).from_iter;
+    // assert_eq(|_|"", [0, 1, 2], pipe.to_array)
+    // ```
     from_iter: [iter: Iterator, Item iter = a] iter -> Pipe Void a ();
     from_iter = |iter| (
         match iter.advance {
@@ -23,28 +33,74 @@ namespace Pipe {
         }
     );
 
-    to_iter: Pipe a b () -> DynIterator b;
-    to_iter = |pipe| (
-        match pipe {
-            p_pure() => Iterator::empty.to_dyn,
-            p_read(fa) => Iterator::empty.to_dyn,      // no more input
-            p_write((b, next)) => DynIterator { next: |_| some $ (next().to_iter, b) },
-        }
-    );
+    // Converts an iterator to a pipe.
+    // This function is synonym of `from_iter`.
+    //
+    // # Parameters
+    // - `iter`: an iterator
+    //
+    // # Example
+    // ```fix
+    // assert_eq(|_|"", [0, 1, 2], range(0, 3).to_pipe.to_array)
+    // ```
+    to_pipe: [iter: Iterator, Item iter = a] iter -> Pipe Void a ();
+    to_pipe = from_iter;
 
+    // Converts a pipe to an iterator.
+    //
+    // This is identity function, since a pipe is an iterator.
+    //
+    // # Parameters
+    // - `iter`: an iterator
+    //
+    // # Example
+    // ```fix
+    // let pipe: Pipe Void I64 () = do {
+    //    write(3);; write(1);; write(4)
+    // };
+    // assert_eq(|_|"", [3, 1, 4], pipe.to_iter.to_array)
+    // ```
+    to_iter: [?o: Iterator, Item ?o = b] Pipe a b () -> ?o;
+    to_iter = |pipe| pipe;
+
+    // A monad which reads a value from the input.
+    //
+    // # Example
+    // ```fix
+    // # import Minilib.Common.Common;
+    // let pipe1: Pipe Void (Option I64) () = do {
+    //      write(some(3));; write(some(1));; write(some(4))
+    // };
+    // let pipe2: Pipe (Option I64) I64 () = ().apply $ fix $ |pipe2, _| (
+    //   match *read {
+    //     none() => pure(),
+    //     some(x) => write(x);; pipe2()
+    //   }
+    // );
+    // assert_eq(|_|"", [3, 1, 4], pipe1.then(pipe2).to_iter.to_array)
+    // ```
     read: Pipe a b a;
     read = p_read $ p_pure;
 
+    // A monad which writes a value to the output.
+    //
+    // # Parameters
+    // - `value`: a value
     write: b -> Pipe a b ();
     write = |b| p_write $ (b, |_| p_pure());
 
-    compose: Pipe a b () -> Pipe b c () -> Pipe a c ();
+    // Compose two pipes into one.
+    //
+    // # Parameters
+    // - `pipe1`: a pipe
+    // - `pipe2`: another pipe
+    compose: Pipe a b r -> Pipe b c r -> Pipe a c r;
     compose = |pab, pbc| (
         match pbc {
-            p_pure() => p_pure(),
+            p_pure(r) => p_pure(r),
             p_write((c, next)) => p_write((c, |_| compose(pab, next()))),
             p_read(fb) => match pab {
-                p_pure() => p_pure(),   // no more input
+                p_pure(r) => p_pure(r),   // no more input
                 p_write((b, next)) => (
                     let pbc = fb(b);
                     let pab = next();
@@ -59,8 +115,41 @@ namespace Pipe {
     );
 
     // Flipped version of `compose`.
-    composeF: Pipe b c () -> Pipe a b () -> Pipe a c ();
-    composeF = |pbc, pab| compose(pab, pbc);
+    //
+    // # Parameters
+    // - `pipe2`: another pipe
+    // - `pipe1`: a pipe
+    then: Pipe b c r -> Pipe a b r -> Pipe a c r;
+    then = |pbc, pab| compose(pab, pbc);
+}
+
+// Utilities
+namespace Pipe
+{
+    // A pipe which aggregates two elements into one.
+    //
+    // # Example
+    // ```fix
+    // // `6` is lost
+    // assert_eq(|_|"", [(0, 1), (2, 3), (4, 5)], range(0, 7).to_pipe.then(zip).to_array)
+    // ```
+    zip: Pipe a (a, a) r;
+    zip = write((*read, *read));; zip;
+
+    // A pipe which aggregates elements of specified size into one.
+    //
+    // # Example
+    // ```fix
+    // // `9` is lost
+    // assert_eq(|_|"", [[0, 1, 2], [3, 4, 5], [6, 7, 8]], range(0, 10).to_pipe.then(to_chunks(3)).to_array)
+    // ```
+    to_chunks: I64 -> Pipe a (Array a) r;
+    to_chunks = |size| (
+        let xs = *range(0, size).map(|_| read).collect_m;
+        write(xs);;
+        to_chunks(size)
+    );
+
 }
 
 impl [b: ToString, r: ToString] Pipe a b r: ToString {
@@ -73,6 +162,19 @@ impl [b: ToString, r: ToString] Pipe a b r: ToString {
     );
 }
 
+// `Pipe a b r` is an iterator of type `b`.
+impl Pipe a b r: Iterator {
+    type Item (Pipe a b r) = b;
+    advance = |pipe| (
+        match pipe {
+            p_pure(r) => none(),       // discard result
+            p_read(fa) => none(),      // no more input
+            p_write((b, next)) => some $ (next(), b)
+        }
+    );
+}
+
+// `Pipe a b` is a Functor.
 impl Pipe a b: Functor {
     map = |f, pipe| (
         match pipe {
@@ -83,8 +185,8 @@ impl Pipe a b: Functor {
     );
 }
 
-//impl Pipe a b: Monad {
-impl Pipe a c: Monad {
+// `Pipe a b` is a Monad.
+impl Pipe a b: Monad {
     pure = p_pure;
     bind = |f, pipe| (
         match pipe {

@@ -46,7 +46,7 @@ test-iterator-t:
 	$(FIX_RUN) -f iterator_t.fix -f iterator_t_test.fix
 
 test-pipe:
-	$(FIX_RUN) -f pipe.fix -f pipe_test.fix
+	$(FIX_RUN) -f pipe.fix -f pipe_example.fix
 
 test-pipe-t:
 	$(FIX_RUN) -f pipe_t.fix -f pipe_t_test.fix -f iterator_t.fix

@@ -3,7 +3,7 @@
 Minilib is a small library for [FixLang](https://github.com/tttmmmyyyy/fixlang).
 This library is still in alpha stage.
 
-To use the latest Minilib, we recommend using the Fix v1.7.0-alpha.1 (2026-12-07) or later.
+To use the latest Minilib, we recommend using the Fix v1.7.1 (2026-12-25) or later.
 For older Fix versions, see the [Compatibility.md](Compatibility.md).
 
 Currently only Linux (x86_64, aarch64) is supported. MacOS is not supported yet.

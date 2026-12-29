@@ -3,12 +3,12 @@
 Minilib is a small library for [FixLang](https://github.com/tttmmmyyyy/fixlang).
 This library is still in alpha stage.
 
-To use the latest Minilib, we recommend using the Fix v1.7.1 (2026-12-25) or later.
+To use the latest Minilib, we recommend using the Fix v1.7.2 (2026-12-27) or later.
 For older Fix versions, see the [Compatibility.md](Compatibility.md).
 
 Currently only Linux (x86_64, aarch64) is supported. MacOS is not supported yet.
 
-WebAssembly (Emscripten) support is work in progress.
+WebAssembly (Emscripten) is partially supported.
 For details, see the [WebAssembly.md](WebAssembly.md).
 
 ## Projects
@@ -75,10 +75,9 @@ registries = [
 
 
 ## Target Platform
-
+### Linux
 - x86_64-linux-gnu
 - aarch64-linux-gnu
-- NOTE: Currently MacOS is not supported.
 
 It has been mainly tested in the following environment.
 
@@ -89,6 +88,19 @@ It has been mainly tested in the following environment.
 - rustc 1.100.0
 - llvm 22.1.8
 - latest Fix program
+
+### MacOS
+
+Currently MacOS is not supported, because the author has no test environment.
+
+### WebAssembly (Emscripten)
+
+WebAssembly (Emscripten) is partially supported.
+
+It has been mainly tested in the following environment.
+
+- Ubuntu-22.04 on WSL 2
+- emsdk 7.0.5+ (2026-12-19, 8a318c8b9a41)
 
 ## Minilib Development
 

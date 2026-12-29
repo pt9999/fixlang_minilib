@@ -1,0 +1,46 @@
+module SDL;
+
+run: I64 -> I64 -> (Surface -> IO ()) -> IO ();
+run = |width, height, runner| (
+    let p_screen = *FFI_CALL_IO[Ptr fixlang_sdl_init_screen(CInt, CInt), width.c_int, height.c_int];
+    if p_screen == nullptr { undefined("init_screen failed!") };
+    let screen = Surface {
+        dtor: *Destructor::make(p_screen, |p_screen| pure $ nullptr)
+    };
+    runner(screen);;
+    eval screen;
+    FFI_CALL_IO[() fixlang_sdl_quit()];;
+    pure()
+);
+
+type Surface = unbox struct {
+    dtor: Destructor Ptr
+};
+
+namespace Surface {
+    lock: Surface -> IO ();
+    lock = |surface| surface.@dtor.borrow_io(|p_surface|
+        FFI_CALL_IO[() fixlang_sdl_lock_surface(Ptr), p_surface]
+    );
+
+    unlock: Surface -> IO ();
+    unlock = |surface| surface.@dtor.borrow_io(|p_surface|
+        FFI_CALL_IO[() fixlang_sdl_unlock_surface(Ptr), p_surface]
+    );
+
+    flip: Surface -> IO ();
+    flip = |surface| surface.@dtor.borrow_io(|p_surface|
+        FFI_CALL_IO[() fixlang_sdl_flip_surface(Ptr), p_surface]
+    );
+
+    set_pixel: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Surface -> IO ();
+    set_pixel = |x, y, r, g, b, a, surface| (
+        surface.@dtor.borrow_io(|p_surface|
+            FFI_CALL_IO[() fixlang_sdl_set_pixel(Ptr, CInt, CInt, CInt, CInt, CInt, CInt),
+                p_surface,
+                x.c_int, y.c_int,
+                r.c_int, g.c_int, b.c_int, a.c_int]
+        )
+    );
+}
+

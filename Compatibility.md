@@ -2,8 +2,32 @@
 
 If you want to use Minilib with older versions of Fix program, you might need to use following Minilib projects.
 
+### Compatible Minilib versions for Fix program v1.7.2
+
+### Compatible Minilib versions for Fix program v1.7.1
+
+```
+minilib-app = 0.10.0
+minilib-binary = 0.9.1
+minilib-collection = 0.11.1
+minilib-common = 0.16.2
+minilib-comonad = 0.9.0
+minilib-crypto = 0.9.1
+minilib-io = 0.11.1
+minilib-json = 0.9.0
+minilib-math = 0.11.1
+minilib-media = 0.9.1
+minilib-monad = 0.14.0
+minilib-net = 0.10.1
+minilib-random = 0.10.0
+minilib-text = 0.12.1
+minilib-thread = 0.10.0
+minilib-xml = 0.9.0
+```
+
 ### Compatible Minilib versions for Fix program v1.6.1
 
+```
 minilib-app = 0.9.0
 minilib-binary = 0.8.0
 minilib-collection = 0.10.0
@@ -20,6 +44,7 @@ minilib-random = 0.9.0
 minilib-text = 0.11.1
 minilib-thread = 0.9.0
 minilib-xml = 0.8.0
+```
 
 ### Compatible Minilib versions for Fix program v1.5.0
 ```

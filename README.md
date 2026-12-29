@@ -8,6 +8,8 @@ For older Fix versions, see the [Compatibility.md](Compatibility.md).
 
 Currently only Linux (x86_64, aarch64) is supported. MacOS is not supported yet.
 
+WebAssembly (Emscripten) support is work in progress.
+
 ## Projects
 
 Minilib is split into several FixLang projects whose names start with `"minilib-"`.
